@@ -27,12 +27,17 @@ interface PendingImport {
   metadata?: string;
 }
 
+interface CliTracking {
+  snapshot: CliLockSnapshot;
+  inherited?: CliLockSnapshot;
+}
+
 interface Pending {
   root: ApprovedSkillsRoot;
   workspace: string;
   workspaceIdentity: string;
   imports: PendingImport[];
-  cliLock?: { snapshot: CliLockSnapshot; content: string };
+  cliLock?: CliTracking & { content: string };
   consumed: boolean;
 }
 
@@ -197,7 +202,7 @@ interface CliLock { version: number; skills: Record<string, unknown>; [key: stri
 
 function hasUnsafeLinkDiagnostic(stderr: string): boolean {
   return stderr.replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, "").split(/[\r\n]+/)
-    .some((line) => /^Skipping (?:broken symlink:|symlink that )/.test(line.trim()));
+    .some((line) => /^(?:\[SKILLS_(?:BROKEN_SYMLINK|SYMLINK_OUTSIDE_SKILL|SYMLINK_CYCLE)\]\s+)?Skipping (?:broken symlink:|symlink that )/.test(line.trim()));
 }
 
 function parseCliLock(content: string): CliLock {
@@ -225,6 +230,20 @@ function assertOnlySelectedLockEntriesChanged(before: CliLock, after: CliLock, n
   }
 }
 
+async function snapshotInstallationLock(root: ApprovedSkillsRoot): Promise<CliTracking> {
+  const lockPath = await cliLockPath(root.path);
+  const scoped = lockPath === path.join(root.path, ".skills-manager", "skills", ".skill-lock.json");
+  const snapshot = async (): Promise<CliTracking> => {
+    await assertApprovedSkillsRoot(root);
+    const current = await snapshotCliLock(lockPath);
+    if (!scoped || current.identity !== "missing") return { snapshot: current };
+    const inherited = await snapshotCliLock(path.join(path.dirname(root.path), ".skill-lock.json"));
+    return { snapshot: current, inherited };
+  };
+  // Bootstrap owned state first so its creation cannot invalidate a missing-parent snapshot.
+  return scoped ? withSkillsLock(root, snapshot) : snapshot();
+}
+
 export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: string, target?: Skill, expected?: { ref?: string }): Promise<PreparedSkillChange> {
   await assertApprovedSkillsRoot(approved);
   const root = approved.path;
@@ -238,7 +257,8 @@ export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: 
     await fingerprintSkill(approved, selected.name, expectedPath);
   }
   const resolvedSource = await sourceForSandbox(source);
-  const lockSnapshot = resolvedSource.localSource ? undefined : await snapshotCliLock(await cliLockPath(root));
+  const tracking = resolvedSource.localSource ? undefined : await snapshotInstallationLock(approved);
+  const lockSnapshot = tracking?.inherited ?? tracking?.snapshot;
   const originalLock = lockSnapshot ? parseCliSnapshot(lockSnapshot) : undefined;
   // Fail before creating a workspace if the native safety boundary is unavailable.
   await assertApprovedSkillsRoot(approved);
@@ -333,11 +353,11 @@ export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: 
       internal.imports.push({ name, staged, stagedVersion, destination, expectedVersion, metadata });
       changes.push({ name, destination, enabled: selected?.enabled ?? true, files: [...after.keys()], action: selected ? "replace" : "install", review });
     }
-    if (lockSnapshot && originalLock) {
+    if (tracking && lockSnapshot && originalLock) {
       if (lockText === undefined || !stageLock) throw new Error("The skills CLI did not write its installation lock.");
       const updatedLock = parseCliLock(lockText);
       assertOnlySelectedLockEntriesChanged(originalLock, updatedLock, seen, lockSnapshot.identity === "missing");
-      internal.cliLock = { snapshot: lockSnapshot, content: lockText };
+      internal.cliLock = { ...tracking, content: lockText };
     }
     const prepared: PreparedSkillChange = { kind: selected ? "update" : "add", skillsDir: root, source, changes, workspace };
     for (const change of changes) { Object.freeze(change.files); Object.freeze(change); }
@@ -359,7 +379,8 @@ export async function prepareAdd(root: ApprovedSkillsRoot, source: string): Prom
 /** The CLI determines updates in a disposable workspace; only its artifacts are published. */
 export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: readonly Skill[]): Promise<PreparedSkillChange> {
   await assertApprovedSkillsRoot(approved);
-  const snapshot = await snapshotCliLock(await cliLockPath(approved.path));
+  const tracking = await snapshotInstallationLock(approved);
+  const snapshot = tracking.inherited ?? tracking.snapshot;
   const originalLock = parseCliSnapshot(snapshot);
   const failed: NonNullable<PreparedSkillChange["failed"]> = [];
   const selected: Array<{ skill: Skill; version: string; document: Buffer }> = [];
@@ -492,7 +513,7 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
         changes.push({ name: skill.name, destination: skill.path, enabled: skill.enabled,
           files: entries.filter((entry) => entry.kind === "file").map((entry) => entry.path), action: "replace", review: "" });
       }
-      internal.cliLock = { snapshot, content: lockText };
+      internal.cliLock = { ...tracking, content: lockText };
     }
     const source = selected.length === 1 ? selected[0].skill.lockEntry!.sourceUrl : "multiple sources";
     const prepared: PreparedSkillChange = { kind: "update", skillsDir: approved.path, source, changes, failed, workspace };
@@ -523,6 +544,10 @@ export async function applyPreparedChange(change: PreparedSkillChange): Promise<
       if (item.cliLock) {
         const current = await snapshotCliLock(item.cliLock.snapshot.path);
         if (!isDeepStrictEqual(current, item.cliLock.snapshot)) throw new Error("The skills CLI lock changed since preparation.");
+        if (item.cliLock.inherited
+          && !isDeepStrictEqual(await snapshotCliLock(item.cliLock.inherited.path), item.cliLock.inherited)) {
+          throw new Error("The inherited skills CLI lock changed since preparation.");
+        }
       }
       for (const entry of item.imports) {
         if (await fingerprintTree(entry.staged) !== entry.stagedVersion) throw new Error(`Staged skill changed after review: ${entry.name}`);

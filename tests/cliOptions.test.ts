@@ -55,6 +55,39 @@ describe("CLI options", () => {
     expect(() => parseCliOptions(["unexpected"])).toThrow("Unexpected argument: unexpected");
   });
 
+  it.each(["24.18.0", "26.12.99", "27.0.0", "26.13.0-rc.1", "invalid"])(
+    "explains the native FFI requirement and recovery for unsupported Node %s",
+    (version) => {
+      const message = runtimeError("darwin", "arm64", version);
+      expect(message).toContain(`Node.js >=26.13.0 <27 (found ${version})`);
+      expect(message).toContain("OpenTUI requires native FFI (node:ffi)");
+      expect(message).toContain("Node.js 24 is not supported");
+      expect(message).toContain("node --version");
+      expect(message).toContain("rerun the command");
+    },
+  );
+
+  it.each(["26.13.0", "26.14.0", "26.99.99"])("accepts supported Node %s", (version) => {
+    expect(runtimeError("darwin", "arm64", version)).toBeUndefined();
+  });
+
+  it("rejects Node 24 before loading OpenTUI or requiring a terminal", () => {
+    // Delayed loading exercises the real CLI boundary after selecting the test runtime version.
+    const program = 'Object.defineProperty(process.versions, "node", { value: "24.18.0" }); await import("./src/cli.ts");';
+    const result = spawnSync(process.execPath, ["--import", "tsx", "--input-type=module", "-e", program], {
+      encoding: "utf8",
+      env: { ...process.env, OPENTUI_LIBC: "invalid", OTUI_ASSET_ROOT: "/nonexistent-skills-manager-assets" },
+    });
+    expect(result.error).toBeUndefined();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain("found 24.18.0");
+    expect(result.stderr).toContain("OpenTUI requires native FFI (node:ffi)");
+    expect(result.stderr).not.toContain("interactive terminal is required");
+    expect(result.stderr).not.toContain("OpenTUI native FFI is not available");
+    expect(result.stderr).not.toContain("OPENTUI_LIBC");
+    expect(result.stdout).toBe("");
+  });
+
   it("gives clear supported-platform and Node runtime requirements", () => {
     expect(runtimeError("darwin", "arm64", "26.13.0")).toBeUndefined();
     expect(runtimeError("linux", "x64", "26.14.0", "2.39")).toBeUndefined();

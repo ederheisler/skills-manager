@@ -14,6 +14,21 @@ export interface SavedSetup {
   identity: string | null;
 }
 
+export interface SavedSkillsCollection {
+  kind: "skills-manager-setup";
+  version: 2;
+  roots: Array<{
+    label: string;
+    selectedPath: string;
+    canonicalRoot: string;
+    identity: string | null;
+    visible: boolean;
+  }>;
+  defaultInstallRoot: string;
+}
+
+type SavedConfiguration = SavedSetup | SavedSkillsCollection;
+
 const MAX_STATE_BYTES = 16 * 1024;
 const INSTALL_ROOT = fileURLToPath(new URL("../../", import.meta.url));
 
@@ -104,8 +119,44 @@ function parseSavedSetup(value: unknown): SavedSetup {
   };
 }
 
+function parseSavedCollection(value: unknown): SavedSkillsCollection {
+  if (!isRecord(value) || Object.keys(value).length !== 4
+    || value.kind !== "skills-manager-setup" || value.version !== 2
+    || !Array.isArray(value.roots) || value.roots.length === 0
+    || typeof value.defaultInstallRoot !== "string") {
+    throw new Error("Invalid or unrelated saved collection");
+  }
+  const roots = value.roots.map((entry: unknown) => {
+    if (!isRecord(entry) || Object.keys(entry).length !== 5
+      || typeof entry.label !== "string" || entry.label.trim() === "" || entry.label.includes("\0")
+      || typeof entry.visible !== "boolean") {
+      throw new Error("Invalid saved collection folder");
+    }
+    const root = parseSavedSetup({
+      kind: "skills-manager-setup", version: 1, selectedPath: entry.selectedPath,
+      canonicalRoot: entry.canonicalRoot, identity: entry.identity,
+    });
+    return {
+      label: entry.label, selectedPath: root.selectedPath, canonicalRoot: root.canonicalRoot,
+      identity: root.identity, visible: entry.visible,
+    };
+  });
+  if (!roots.some((root) => root.canonicalRoot === value.defaultInstallRoot)) {
+    throw new Error("The default install folder is not configured");
+  }
+  return {
+    kind: "skills-manager-setup", version: 2, roots, defaultInstallRoot: value.defaultInstallRoot,
+  };
+}
+
+function configuredPaths(setup: SavedConfiguration): string[] {
+  return setup.version === 1
+    ? [setup.selectedPath, setup.canonicalRoot]
+    : setup.roots.flatMap((root) => [root.selectedPath, root.canonicalRoot]);
+}
+
 interface StateFile {
-  setup: SavedSetup;
+  setup: SavedConfiguration;
   text: string;
   dev: number;
   ino: number;
@@ -142,22 +193,23 @@ async function readState(directory: string, roots: readonly string[]): Promise<S
     const bytes = buffer.subarray(0, bytesRead);
     const text = bytes.toString("utf8");
     if (!Buffer.from(text, "utf8").equals(bytes)) throw new Error("Saved setup is not valid UTF-8");
-    const setup = parseSavedSetup(JSON.parse(text) as unknown);
-    await assertSafeStorage(directory, [...roots, setup.selectedPath, setup.canonicalRoot]);
+    const value: unknown = JSON.parse(text);
+    const setup = isRecord(value) && value.version === 2 ? parseSavedCollection(value) : parseSavedSetup(value);
+    await assertSafeStorage(directory, [...roots, ...configuredPaths(setup)]);
     return { setup, text, dev: actual.dev, ino: actual.ino };
   } finally {
     await handle.close();
   }
 }
 
-export async function readSavedSetup(home: string, roots: readonly string[]): Promise<SavedSetup | null> {
+export async function readSavedSkillsCollection(home: string, roots: readonly string[]): Promise<SavedConfiguration | null> {
   return (await readState(configDirectory(home), roots))?.setup ?? null;
 }
 
-export async function writeSavedSetup(home: string, setup: SavedSetup, roots: readonly string[], revalidate: () => Promise<void>): Promise<void> {
+export async function writeSavedSkillsCollection(home: string, setup: SavedSkillsCollection, roots: readonly string[], revalidate: () => Promise<void>): Promise<void> {
   const directory = configDirectory(home);
-  const checked = parseSavedSetup(setup);
-  const protectedRoots = [...roots, checked.selectedPath, checked.canonicalRoot];
+  const checked = parseSavedCollection(setup);
+  const protectedRoots = [...roots, ...configuredPaths(checked)];
   if (!(await assertSafeStorage(directory, protectedRoots))) {
     await mkdir(directory, { recursive: true, mode: 0o700 });
     if (!(await assertSafeStorage(directory, protectedRoots))) throw new Error("Cannot create private setup storage");

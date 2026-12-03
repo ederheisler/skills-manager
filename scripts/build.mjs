@@ -2,6 +2,13 @@ import { spawnSync } from 'node:child_process';
 import { lstat, mkdir } from 'node:fs/promises';
 import path from 'node:path';
 import { captureBuildIdentity, root, unknownBuildIdentity, writeBuildIdentity } from './build-identity.mjs';
+import { nodeRuntimeError } from '../src/nodeRuntime.js';
+
+const unsupportedNode = nodeRuntimeError(process.versions.node);
+if (unsupportedNode !== undefined) {
+  console.error(`skills-manager: ${unsupportedNode}`);
+  process.exit(1);
+}
 
 // Invalidate the old stamp before any build step can replace part of an output.
 for (const relative of ['dist', 'dist/state']) {

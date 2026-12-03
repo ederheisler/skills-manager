@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { lstat, readFile, readdir } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -12,6 +13,15 @@ const requiredAssets = new Set([
   'LICENSE',
   'THIRD_PARTY_NOTICES',
 ]);
+const bundledLicenses = new Map([
+  ['skills', ['LICENSE', 'ThirdPartyNoticeText.txt', 'dist/THIRD-PARTY-LICENSES.md.gz']],
+  ['tar', ['LICENSE.md']],
+  ['nostics', ['LICENSE']],
+  ['yaml', ['LICENSE']],
+]);
+if (JSON.stringify(manifest.bundleDependencies) !== JSON.stringify(['skills']) || manifest.bundledDependencies !== undefined) {
+  throw new Error('Only the skills backend may be bundled.');
+}
 
 for (const file of manifest.files) {
   if (!file.startsWith('dist/') && !requiredAssets.has(file)) {
@@ -57,8 +67,8 @@ async function inspectSources(directory, relative = '') {
       await inspectSources(absolute, name);
     } else if (/\.(?:mts|cts)$/.test(name)) {
       throw new Error(`Add the emitted module for src/${name} to the release check and package allowlist.`);
-    } else if (/\.tsx?$/.test(name) && !/\.d\.ts$/.test(name)) {
-      expected.add(`dist/${name.replace(/\.tsx?$/, '.js')}`);
+    } else if (/\.(?:tsx?|js)$/.test(name) && !/\.d\.ts$/.test(name)) {
+      expected.add(`dist/${name.replace(/\.(?:tsx?|js)$/, '.js')}`);
     }
   }
 }
@@ -106,5 +116,29 @@ if (!beforeBuild) {
   if (!knownIdentity && !unknownIdentity) throw new Error('Build identity metadata is missing or invalid.');
   for (const file of ['LICENSE', 'THIRD_PARTY_NOTICES']) {
     await requireRegularFile(file);
+  }
+  // Inspect npm's actual packlist, including automatically bundled transitives.
+  const packed = spawnSync('npm', ['pack', '--dry-run', '--json', '--ignore-scripts'], {
+    cwd: root, encoding: 'utf8', maxBuffer: 10 * 1024 * 1024,
+  });
+  if (packed.error) throw packed.error;
+  if (packed.status !== 0) throw new Error(`Could not inspect the release package: ${packed.stderr}`);
+  const files = new Set(JSON.parse(packed.stdout)[0].files.map((file) => file.path));
+  for (const file of files) {
+    const segments = file.split('/');
+    for (let index = 0; index < segments.length; index++) {
+      if (segments[index] === 'node_modules' && !bundledLicenses.has(segments[index + 1])) {
+        throw new Error(`Unreviewed bundled dependency: ${file}`);
+      }
+    }
+    const dependency = /^(.*(?:^|\/)node_modules\/([^/]+)\/)package\.json$/.exec(file);
+    if (dependency) {
+      for (const license of bundledLicenses.get(dependency[2])) {
+        if (!files.has(`${dependency[1]}${license}`)) throw new Error(`Bundled dependency notice is missing: ${dependency[1]}${license}`);
+      }
+    }
+  }
+  for (const file of ['node_modules/skills/package.json', 'node_modules/tar/package.json']) {
+    if (!files.has(file)) throw new Error(`Required bundled backend file is missing: ${file}`);
   }
 }

@@ -3,7 +3,8 @@
 ## Paste this into your coding agent
 
 ```text
-Make sure Node.js/npm and Git are available, installing missing requirements if needed.
+Make sure that Node.js 26.13.0 or later in the 26.x release line, npm, and Git are available.
+Install missing requirements if needed. Node.js 24 is not supported.
 Open an interactive terminal and run:
 
 npx --yes github:ederheisler/skills-manager
@@ -14,7 +15,7 @@ Do not substitute a clone or manual build.
 Let me complete setup inside the app.
 ```
 
-Browse and manage agent skills in a terminal on macOS and Linux. The app uses `~/.agents/skills` by default and can open another skills directory. Local browsing needs neither Git nor a global `skills` CLI.
+Browse and manage agent skills in a terminal on macOS and Linux. Combine Universal, Claude Code, and custom skills folders without moving their contents. Local browsing needs neither Git nor a global `skills` CLI.
 
 AI coding agents wrote most of the code under the maintainer's guidance.
 
@@ -26,9 +27,11 @@ Run this command in an interactive terminal:
 npx --yes github:ederheisler/skills-manager
 ```
 
-Complete setup inside the app. Choose the default `~/.agents/skills` directory or select another directory. There are no separate command-line setup prompts.
+Complete setup inside the app. Onboarding detects Universal (`~/.agents/skills`) and Claude Code (`~/.claude/skills`) folders. Choose either, both, or custom folders. Choose a default install destination separately. There are no command-line setup prompts.
 
-Press `g` to open Git view. If the selected directory has no repository, the app offers initialization with explicit confirmation. Browsing does not require Git.
+Press `w` to change folders, browse visibility, or the default install destination. Hiding a folder does not remove it from install choices. Same-name skills in different folders stay separate. Paths that resolve to the same physical folder appear once.
+
+Press `g` to open Git for the selected skill's folder. If that folder has no repository, the app offers initialization with explicit confirmation. Browsing does not require Git.
 
 You can use the same `npx` command for later launches. For a persistent installation, press `x` in browse mode to open Application updates. Press `r` and approve the persistent installation. The app uses the configured npm global prefix and restarts after installation.
 
@@ -38,7 +41,7 @@ After that installation, run:
 skills-manager
 ```
 
-The launcher downloads the project and builds it locally. To select a directory directly, run `npx --yes github:ederheisler/skills-manager --skills-dir /absolute/path/to/skills`. The path is the skills directory itself, not its parent.
+The launcher downloads the project and builds it locally. To use only one folder for this launch, run `npx --yes github:ederheisler/skills-manager --skills-dir /absolute/path/to/skills`. This override does not replace the saved collection. The path is the skills folder itself, not its parent.
 
 ## Screenshots
 
@@ -56,10 +59,12 @@ The launcher downloads the project and builds it locally. To select a directory 
 
 ## Requirements
 
-- Node.js 26.13.0 or later in the 26.x release line, with native FFI support.
+- Node.js 26.13.0 or later in the 26.x release line (`>=26.13.0 <27`). Node.js 24 is not supported. OpenTUI uses `node:ffi`, Node's native foreign function interface, to call its terminal library.
 - npm and Git to download dependencies. No C compiler is required; OpenTUI supplies its published prebuilt runtime binaries.
 - A terminal. A Nerd Font is not required.
 - macOS or Linux with glibc, on arm64 or x86_64. Windows and Linux with musl are not supported.
+
+Before installation or launch, make sure that `node --version` reports a supported version in the same terminal. Unsupported versions stop before the app's build or terminal startup. Switch Node versions and rerun the original command.
 
 Once built, local browsing needs Node, a terminal, and a supported operating system. It does not need Git or a global `skills` CLI. Remote preparation on Linux needs Bubblewrap and the required kernel permissions. Optional in-app Git actions need Git 2.48 or later. See the [security policy](https://github.com/ederheisler/skills-manager/blob/main/SECURITY.md) for details.
 
@@ -71,11 +76,11 @@ The app check contacts `api.github.com`. The CLI check contacts the configured n
 
 The app check compares the running build's full commit SHA with GitHub `main`. The CLI check compares its resolved version with the registry's `latest` tag. A different commit is not necessarily newer, and `latest` does not guarantee compatibility. An unknown identity or unavailable check is not a match.
 
-Update and restart installs the app from `main` and refreshes the CLI. A CLI-only refresh keeps a verified, clean app commit and selects the latest CLI. Both actions update the persistent npm-global installation and restart the app. An update from a checkout or temporary installation requires explicit approval before global installation. The app does not overwrite the checkout.
+Update and restart installs the app from `main` and refreshes the CLI. A CLI-only refresh keeps a verified, clean app commit and selects the latest CLI. Both actions update the persistent npm-global installation and restart the app. The restart keeps the saved collection and default destination, or the explicit `--skills-dir` override for that launch. An update from a checkout or temporary installation requires approval before global installation. The app does not overwrite the checkout.
 
 After approval, the terminal shows download, build, installation, and restart progress. If a step fails, it shows the reason and a recovery command.
 
-npm runs repository and dependency scripts with your normal permissions. Approve only trusted code. The update does not use `sudo`. After a failed update of an existing persistent installation, start the app again with `skills-manager --skills-dir /absolute/path/to/skills`. See the [security policy](SECURITY.md#application-and-cli-updates) for details.
+npm runs repository and dependency scripts with your normal permissions. Approve only trusted code. The update does not use `sudo`. After a failed persistent update, run `skills-manager` to reuse the saved collection. Add `--skills-dir /absolute/path/to/skills` only for an intentional one-folder override. See the [security policy](SECURITY.md#application-and-cli-updates) for details.
 
 ## Development
 
@@ -94,9 +99,15 @@ Run `npm test` before opening a pull request. The Release workflow runs on pushe
 
 ## Using the app safely
 
-In-app onboarding offers `~/.agents/skills` as the default or lets you choose another directory. Press Enter to select the default. If the directory is missing, onboarding offers read-only mode and does not create it. A linked directory requires approval of its resolved target. Completed setup is saved in `$XDG_CONFIG_HOME/skills-manager/config.json` when `XDG_CONFIG_HOME` is absolute. Otherwise, the path is `~/.config/skills-manager/config.json`. Later launches reuse setup for an unchanged root. A new or changed root requires setup again.
+Onboarding adopts existing folders in place. It never moves, merges, or links folders. A missing folder can open read-only without being created. A linked folder requires approval of its resolved target. A skill link does not authorize writes to its target, even when that target is another configured folder.
 
-Onboarding does not merge or move skills, create Git state, rewrite installer locks, or ask about Git. Press `g` to open Git view. If no repository exists, the app offers explicit initialization. You can also press `i` in Git view to open its confirmation. File changes and local commits remain scoped to the selected skills directory. The app never initializes Git, commits, changes a remote, or pushes automatically. Review dialogs default to cancellation.
+Completed setup is saved in `$XDG_CONFIG_HOME/skills-manager/config.json` when `XDG_CONFIG_HOME` is absolute. Otherwise, the path is `~/.config/skills-manager/config.json`. Existing one-folder setup becomes a collection with that same folder and install destination. Later launches recheck each physical folder before reusing it. Changed folders require fresh selection.
+
+The browse list identifies each skill's location. Enable, disable, remove, and update act in that entry's folder. Each folder keeps its own disabled entries and managed tracking. A failure in one folder does not prevent actions in the others.
+
+Before installation, the review shows `Install to`. Press `c` in search results or the review to choose another configured folder, including one hidden from browsing. You can choose a destination before preparing an unavailable default. Use Space to select multiple destinations explicitly. The default selects only one folder. Each destination runs separately, and partial failures remain visible. Successful destinations are not rolled back when another fails.
+
+Onboarding does not create Git state, rewrite installer locks, or ask about Git. Git view uses one active skills folder and its repository at a time. File changes and local commits stay within that folder. The app never initializes Git, commits, changes a remote, or pushes automatically. Review dialogs default to cancellation.
 
 Push is an explicit action in Git view. It sends branch history for the whole repository, including commits outside the selected skills directory. Review the repository, destination, and history before approving a push. Push does not include uncommitted changes.
 
@@ -104,7 +115,7 @@ The underlying `skills` CLI is the backend for discovery, installation, update c
 
 The middle footer row right-aligns action messages, update checks, and background notices; shortcuts appear above it and the selected directory below. It shows available updates and source-associated skills that could not be checked. Local skills without a recorded source are excluded. While checks run, it shows `Checking skill updates…`. Available skills have a list marker; unavailable checks retain the affected skill and reason.
 
-Press `u` to update the selected skill or `p` to update all available skills immediately. Neither shortcut asks for confirmation or displays the full skill. The CLI performs the update and generates its tracking; the app confines the operation and safely publishes those results, preserving unrelated entries. Installation and replacement confirmations are unchanged.
+Press `u` to update the selected skill or `p` to update tracked skills in the visible folders immediately. Neither shortcut asks for confirmation or displays the full skill. The CLI performs each folder's update and generates its tracking. The app confines the operation and publishes those results while preserving unrelated entries. Installations and replacements still require review.
 
 Press `?` for help in the current view. In browse mode, `x` opens Application updates and appears immediately before `?`. Git controls and repository status appear in Git view, not the browse footer. Shortcuts use Option on macOS and Alt on Linux.
 

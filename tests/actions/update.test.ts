@@ -7,14 +7,15 @@ import { execa } from "execa";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approveSkillsRoot, type ApprovedSkillsRoot } from "../../src/actions/boundary.js";
 import * as sandbox from "../../src/actions/sandbox.js";
-import { applyPreparedChange, discardPreparedChange, prepareSourceChange } from "../../src/actions/skillsCli.js";
+import { applyPreparedChange, discardPreparedChange, prepareAdd, prepareSourceChange, type PreparedSkillChange } from "../../src/actions/skillsCli.js";
 import { prepareReplacement, prepareUpdate, prepareUpdates } from "../../src/actions/update.js";
 import { checkForUpdates } from "../../src/actions/checkUpdates.js";
 import { scanSkills } from "../../src/state/repo.js";
-import { matchUpstreamReceipt } from "../../src/state/upstreamProvenance.js";
+import { cliLockPath, matchUpstreamReceipt, readExternalClaim } from "../../src/state/upstreamProvenance.js";
 
 const roots: string[] = [];
 const servers: Server[] = [];
+const previews: PreparedSkillChange[] = [];
 
 async function fixture(): Promise<{ base: string; root: ApprovedSkillsRoot; source: string; target: string; lock: string; sentinel: string }> {
   const base = await realpath(await mkdtemp(path.join(tmpdir(), "skills-reviewed-update-")));
@@ -135,6 +136,8 @@ async function trackedFixture() {
 
 afterEach(async () => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
+  await Promise.all(previews.splice(0).map(discardPreparedChange));
   await Promise.all(servers.splice(0).map((server) => {
     const { promise, resolve, reject } = Promise.withResolvers<void>();
     server.close((error) => error ? reject(error) : resolve());
@@ -263,7 +266,7 @@ describe("reviewed skill replacement", () => {
 
 describe("skills CLI updates", () => {
   it("publishes the real CLI update and lock while keeping a disabled skill disabled", async () => {
-    const { root, target, lock, sentinel, entry, unrelated, skill, remoteSkill, requests } = await trackedFixture();
+    const { root, target, lock, lockBytes, sentinel, entry, unrelated, skill, remoteSkill, requests } = await trackedFixture();
     await symlink(sentinel, path.join(target, "outside-link"));
     const prepared = await prepareUpdates(root, [skill]);
     expect(prepared.failed).toEqual([]);
@@ -275,7 +278,8 @@ describe("skills CLI updates", () => {
     expect(await readFile(path.join(target, "upstream-only.bin"))).toEqual(Buffer.from([0, 1, 2, 255]));
     expect(await readFile(sentinel, "utf8")).toBe("untouched");
     await expect(lstat(path.join(root.path, "example"))).rejects.toMatchObject({ code: "ENOENT" });
-    const updatedLock = JSON.parse(await readFile(lock, "utf8"));
+    expect(await readFile(lock, "utf8")).toBe(lockBytes);
+    const updatedLock = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
     expect(updatedLock.skills.example.skillFolderHash).not.toBe(entry.skillFolderHash);
     expect(updatedLock.skills.example.installMode).toBe("copy");
     expect(updatedLock.skills.unrelated).toEqual(unrelated);
@@ -300,7 +304,9 @@ describe("skills CLI updates", () => {
     const add = await prepareReplacement(root, currentSkill, `${url}#release@another`);
     await applyPreparedChange(add);
     const currentContents = await readFile(currentPath, "utf8");
-    const currentEntry = JSON.parse(await readFile(lock, "utf8")).skills.another;
+    const scopedLock = await cliLockPath(root.path);
+    const legacyBytes = await readFile(lock, "utf8");
+    const currentEntry = JSON.parse(await readFile(scopedLock, "utf8")).skills.another;
     const selected = await scanSkills(root.path);
     expect(selected.map((skill) => skill.name).sort()).toEqual(["another", "example"]);
     const prepared = await prepareUpdates(root, selected);
@@ -309,7 +315,8 @@ describe("skills CLI updates", () => {
     await applyPreparedChange(prepared);
     expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toContain("new upstream content");
     expect(await readFile(currentPath, "utf8")).toBe(currentContents);
-    expect(JSON.parse(await readFile(lock, "utf8")).skills.another).toEqual(currentEntry);
+    expect(JSON.parse(await readFile(scopedLock, "utf8")).skills.another).toEqual(currentEntry);
+    expect(await readFile(lock, "utf8")).toBe(legacyBytes);
   }, 120_000);
 
   it("keeps successful CLI updates when another selected source fails", async () => {
@@ -330,7 +337,8 @@ describe("skills CLI updates", () => {
     await applyPreparedChange(prepared);
     expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toContain("new upstream content");
     expect(await readFile(path.join(brokenPath, "SKILL.md"), "utf8")).toContain("unavailable");
-    const updated = JSON.parse(await readFile(lock, "utf8"));
+    expect(await readFile(lock, "utf8")).toBe(JSON.stringify(original));
+    const updated = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
     expect(updated.skills.broken).toEqual(broken);
     expect(updated.skills.example.skillFolderHash).not.toBe(entry.skillFolderHash);
   }, 120_000);
@@ -357,7 +365,7 @@ describe("skills CLI updates", () => {
       .toBe(changed === "destination" ? "later local edit" : "---\nname: example\ndescription: Old\n---\n\nold locally edited text\n");
   }, 120_000);
 
-  it("creates the shared CLI lock for a real remote replacement", async () => {
+  it("creates a root-scoped CLI lock for a real remote replacement without creating a parent lock", async () => {
     const { base, root, target, lock } = await fixture();
     await rm(lock);
     const { url } = await gitRemote(base);
@@ -365,7 +373,8 @@ describe("skills CLI updates", () => {
     const prepared = await prepareReplacement(root, skill, `${url}#release`);
     await applyPreparedChange(prepared);
     expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toContain("wrong release branch");
-    const cliLock = JSON.parse(await readFile(lock, "utf8"));
+    await expect(lstat(lock)).rejects.toMatchObject({ code: "ENOENT" });
+    const cliLock = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
     expect(cliLock.skills.example).toMatchObject({ sourceType: "git", sourceUrl: url, ref: "release" });
     expect((await scanSkills(root.path))[0].lockEntry).toEqual(cliLock.skills.example);
   }, 120_000);
@@ -408,6 +417,121 @@ describe("skills CLI updates", () => {
     await expect(lstat(workspace)).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(target + "/SKILL.md", "utf8")).toContain("old locally edited text");
     expect(await readFile(lock, "utf8")).toBe(lockBytes);
+    await expect(lstat(await cliLockPath(root.path))).rejects.toMatchObject({ code: "ENOENT" });
+    expect((await scanSkills(root.path))[0].lockEntry).toEqual(entry);
     expect(await readFile(sentinel, "utf8")).toBe("untouched");
   }, 120_000);
+
+  it("keeps same-name sibling installs, checks and updates tied to their own CLI-generated state", async () => {
+    const { base, root: first, target, lock } = await fixture();
+    await rm(target, { recursive: true });
+    const secondPath = path.join(base, "sibling");
+    await mkdir(secondPath);
+    const second = await approveSkillsRoot(secondPath);
+    const remote = await gitRemote(base);
+    await remote.git(remote.work, "checkout", "-q", "-b", "independent", "release");
+    const independent = "---\nname: example\ndescription: Independent fixture\n---\n\nsecond root source\n";
+    await writeFile(path.join(remote.work, "SKILL.md"), independent);
+    await remote.git(remote.work, "commit", "-qam", "independent fixture");
+    await remote.git(remote.work, "push", "-q", remote.bare, "independent");
+    const legacy = JSON.stringify({ version: 3, skills: { unrelated: { preserved: true } }, dismissed: { welcome: true } });
+    await writeFile(lock, legacy);
+
+    const firstAdd = await prepareAdd(first, `${remote.url}#release`);
+    previews.push(firstAdd);
+    const secondAdd = await prepareAdd(second, `${remote.url}#independent`);
+    previews.push(secondAdd);
+    const stagedLock = (preview: PreparedSkillChange) => readFile(path.join(preview.workspace, "state", "skills", ".skill-lock.json"), "utf8");
+    const firstGenerated = await stagedLock(firstAdd);
+    const secondGenerated = await stagedLock(secondAdd);
+    await applyPreparedChange(firstAdd);
+    await applyPreparedChange(secondAdd);
+    const firstLock = await cliLockPath(first.path);
+    const secondLock = await cliLockPath(second.path);
+    expect(await readFile(firstLock, "utf8")).toBe(firstGenerated);
+    expect(await readFile(secondLock, "utf8")).toBe(secondGenerated);
+    for (const generated of [firstGenerated, secondGenerated]) {
+      expect(JSON.parse(generated).skills.unrelated).toEqual({ preserved: true });
+      expect(JSON.parse(generated).dismissed).toEqual({ welcome: true });
+    }
+    const firstSkill = (await scanSkills(first.path)).find((skill) => skill.name === "example")!;
+    const secondSkill = (await scanSkills(second.path)).find((skill) => skill.name === "example")!;
+    expect(firstSkill.lockEntry?.ref).toBe("release");
+    expect(secondSkill.lockEntry?.ref).toBe("independent");
+    expect(await readFile(path.join(second.path, "example", "SKILL.md"), "utf8")).toBe(independent);
+    const aliases = path.join(base, "aliases");
+    await mkdir(aliases);
+    const alias = path.join(aliases, "second");
+    await symlink(second.path, alias);
+    expect(await readExternalClaim(alias, path.join(alias, "example"), "example")).toEqual(secondSkill.lockEntry);
+    expect(await checkForUpdates([firstSkill, secondSkill])).toEqual({ updated: [], unavailable: [] });
+
+    await remote.git(remote.work, "checkout", "-q", "release");
+    const updated = "---\nname: example\ndescription: Updated fixture\n---\n\nfirst root update only\n";
+    await writeFile(path.join(remote.work, "SKILL.md"), updated);
+    await remote.git(remote.work, "commit", "-qam", "first source update");
+    await remote.git(remote.work, "push", "-q", remote.bare, "release");
+    expect(await checkForUpdates([firstSkill, secondSkill])).toEqual({ updated: [firstSkill.id], unavailable: [] });
+    const firstUpdate = await prepareUpdates(first, [firstSkill]);
+    previews.push(firstUpdate);
+    const secondUpdate = await prepareUpdates(second, [secondSkill]);
+    previews.push(secondUpdate);
+    expect(firstUpdate.failed).toEqual([]);
+    expect(secondUpdate.failed).toEqual([]);
+    expect(firstUpdate.changes.map((change) => change.name)).toEqual(["example"]);
+    expect(secondUpdate.changes).toEqual([]);
+    const updatedGenerated = await stagedLock(firstUpdate);
+    await applyPreparedChange(firstUpdate);
+    await applyPreparedChange(secondUpdate);
+    expect(await readFile(path.join(first.path, "example", "SKILL.md"), "utf8")).toBe(updated);
+    expect(await readFile(path.join(second.path, "example", "SKILL.md"), "utf8")).toBe(independent);
+    expect(await readFile(firstLock, "utf8")).toBe(updatedGenerated);
+    expect(await readFile(secondLock, "utf8")).toBe(secondGenerated);
+    expect(await readFile(lock, "utf8")).toBe(legacy);
+  }, 30_000);
+
+  it.each([".agents", ".claude"])("publishes real CLI state for the standard %s location without rewriting adopted state", async (agent) => {
+    const { base, root: original, lock } = await fixture();
+    const home = path.join(base, "home");
+    const skills = path.join(home, agent, "skills");
+    const state = path.join(base, "xdg-state");
+    await mkdir(path.dirname(skills), { recursive: true });
+    await rename(original.path, skills);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_STATE_HOME", state);
+    const root = await approveSkillsRoot(skills);
+    const parentLock = path.join(home, agent, ".skill-lock.json");
+    const globalLock = path.join(state, "skills", ".skill-lock.json");
+    await mkdir(path.dirname(globalLock), { recursive: true });
+    const legacy = JSON.stringify({ version: 3, skills: {}, dismissed: { welcome: true } });
+    await writeFile(parentLock, legacy);
+    if (agent === ".agents") await writeFile(globalLock, legacy);
+    const remote = await gitRemote(base);
+    const [skill] = await scanSkills(skills);
+    const prepared = await prepareReplacement(root, skill, `${remote.url}#release`);
+    previews.push(prepared);
+    const generated = await readFile(path.join(prepared.workspace, "state", "skills", ".skill-lock.json"), "utf8");
+    await applyPreparedChange(prepared);
+
+    const publication = agent === ".agents" ? globalLock : path.join(skills, ".skills-manager", "skills", ".skill-lock.json");
+    expect(await readFile(publication, "utf8")).toBe(generated);
+    expect((await scanSkills(skills))[0].lockEntry).toEqual(JSON.parse(generated).skills.example);
+    expect(await readFile(parentLock, "utf8")).toBe(legacy);
+    expect(await readFile(lock, "utf8")).toBe("external lock");
+  }, 30_000);
+
+  it("refuses an independently published root-local lock before changing an inherited installation", async () => {
+    const { root, target, lock, lockBytes, skill, entry } = await trackedFixture();
+    const prepared = await prepareUpdate(root, skill, entry);
+    previews.push(prepared);
+    const generated = await readFile(path.join(prepared.workspace, "state", "skills", ".skill-lock.json"), "utf8");
+    const scopedLock = await cliLockPath(root.path);
+    await mkdir(path.dirname(scopedLock), { recursive: true });
+    await writeFile(scopedLock, generated);
+
+    await expect(applyPreparedChange(prepared)).rejects.toThrow(/lock changed/i);
+    expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toContain("old locally edited text");
+    expect(await readFile(scopedLock, "utf8")).toBe(generated);
+    expect(await readFile(lock, "utf8")).toBe(lockBytes);
+  }, 30_000);
 });

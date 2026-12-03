@@ -1,11 +1,43 @@
 # skills-manager
 
-Terminal UI for managing skills in an explicitly selected directory.
-The default is `~/.agents/skills`. Adopt existing installations in place.
+Terminal UI for managing skills across configured directories, including
+Universal (`~/.agents/skills`) and Claude Code (`~/.claude/skills`).
+Keep visible directories separate from the default install destination.
+Adopt existing installations in place; `--skills-dir` selects one root.
 
 For structural, portability, distribution, or skills layout changes, read
 `docs/decisions/README.md` first. The original design in
 `docs/superpowers/specs/2026-09-16-skills-manager-design.md` is historical.
+
+## Reference table of contents
+
+| Reference | Read when |
+| --- | --- |
+| [Release procedure](docs/releasing.md) | After successful implementation or before publication. |
+
+## Worktree workflow
+
+- Use separate `main` and `release` worktrees. Keep `main` for the clean,
+  current integration checkout; make all implementation and verification
+  changes in the `release` worktree, with its own branch.
+- Before starting work, locate both worktrees and verify their repository
+  identity and that the `main` checkout has branch `main` checked out.
+  Fetch `main`'s configured upstream and verify that its checkout has no
+  staged, unstaged, or untracked changes. This rule supplies standing
+  authorization to fast-forward a clean, behind-only `main` to that
+  upstream; use `--ff-only`, then verify both commits match.
+  On a wrong checkout, dirty tree, divergence, local-only commits, or
+  missing upstream, preserve the state and ask how to proceed; do not
+  reset, clean, or stash it.
+- Start new release work from the synchronized `main` commit. Continue an
+  existing release task in its owning worktree without resetting or
+  rebasing its work automatically. Preserve unrelated changes in every
+  checkout.
+- Before delegating or writing, verify the release worktree's absolute
+  root, branch, and shared Git directory. Give every writer that exact
+  path and require the same checks in its own execution context.
+- Worktree setup does not authorize commits, pushes, or integration into
+  `main`; those remain explicit actions.
 
 ## Stack
 
@@ -42,20 +74,14 @@ and the Vercel `skills` dependency behind an operating-system boundary.
   `npm ls vitest @vitest/mocker vite esbuild --all` to inspect the resolved
   versions of the packages involved in the current advisories.
 
-## PR publishing and CI
+## Release authorization
 
-- After every push to a PR branch, watch its checks until they finish:
-  `gh pr checks <number> --watch`. Native portability runs Linux x64 only;
-  there is no hosted macOS or Linux arm64 job. Verify macOS locally.
-- Do not report a PR as published, ready, or merged while any required check
-  is pending or failing. If a check fails, read its log
-  (`gh run view <run-id> --log-failed`), fix the root cause, push, and watch again.
-- Release happens only after a version bump merges to `main` and Native
-  portability passes there. After a merge, also watch the `main` run and the
-  Release workflow, and confirm the tag and release exist.
-- When a change alters onboarding, prompts, or update output, update
-  `scripts/release-smoke.mjs` in the same PR. CI drives the installed CLI
-  through that script.
+- After successful implementation, ask once through `ask` whether to publish,
+  unless current explicit authorization already covers publication.
+- Proceed within accepted authorization without repeated approvals. A PR-only
+  request does not authorize its merge.
+- Follow the [release procedure](docs/releasing.md) for preparation, PR checks,
+  merge authorization, release verification, and clean `main` synchronization.
 
 ## TUI interaction and rendering
 - This is a terminal UI project, not a frontend project. Never load or use the

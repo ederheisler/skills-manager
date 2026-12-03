@@ -1,15 +1,17 @@
-# Graph Report - skill-manager  (2026-11-10)
+# Graph Report - release  (2026-12-03)
 
 ## Corpus Check
-- cluster-only mode — file stats not available
+- 179 files · ~287,063 words
+- Verdict: corpus is large enough that graph structure adds value.
+- Unclassified: 12 file(s) not represented in the graph (top: (none) 10, .0 1, .template 1)
 
 ## Summary
-- 2400 nodes · 4695 edges · 171 communities (139 shown, 32 thin omitted)
-- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 198 edges (avg confidence: 0.92)
+- 2473 nodes · 4921 edges · 166 communities (134 shown, 32 thin omitted)
+- Extraction: 96% EXTRACTED · 4% INFERRED · 0% AMBIGUOUS · INFERRED: 193 edges (avg confidence: 0.92)
 - Token cost: 0 input · 0 output
 
 ## Graph Freshness
-- Built from commit: `be2166a1`
+- Built from commit: `d443221e`
 - Run `git rev-parse HEAD` and compare to check if the graph is stale.
 - Run `graphify update .` after code changes (no API cost).
 
@@ -17,14 +19,14 @@
 - ~/.agent universal skills repo
 - package.json
 - src/ui/App.tsx
-- upstreamProvenance.ts
-- checkUpdates.ts
+- types.ts
+- repo.ts
 - compilerOptions
 - SkillsManagerTui
-- repo.ts
-- ref_node_fs
+- softwareUpdateLifecycle.test.ts
+- checkUpdates.ts
 - boundary.ts
-- .dispose
+- overrides
 - appUpdateWorker.ts
 - Solid bindings
 - Custom keymap addons
@@ -36,11 +38,11 @@
 - Streaming audio
 - ScrollBox
 - Audio
-- Audio capture and recording
+- .dispose
 - Clipboard
 - Testing
 - Syntax highlighting with Tree-sitter
-- Three.js WebGPU
+- Texture and sprite helpers
 - Code
 - Drawing methods
 - Custom renderables
@@ -58,7 +60,7 @@
 - Universal addons
 - Terminal capabilities
 - TabSelect
-- NativeSpanFeed
+- softwareUpdates.ts
 - Box
 - Image
 - Load plugins and modules at runtime
@@ -83,7 +85,7 @@
 - Solid keymap integration
 - appUpdateHandoff.test.ts
 - Application data paths
-- OnboardingIO
+- Environment variables
 - Components
 - Notifications
 - Post-processing effects
@@ -108,7 +110,7 @@
 - packages.md
 - skillsCli.ts
 - compilerOptions
-- onboarding.ts
+- tui.test.ts
 - ts_diagnostic.py
 - TypeScript Cheatsheet
 - SSH
@@ -120,56 +122,51 @@
 - release-smoke.mjs
 - .registry
 - Embedded terminal
-- config.ts
-- build-identity.mjs
+- upstreamProvenance.ts
+- ref_node_child_process
 - Solid plugin slots
 - Lifecycle and cleanup
-- appBuild.test.ts
+- isRecord
 - skills
 - Hooks
 - skills-manager
-- tui.test.ts
+- Releasing
 - Portable open-source release plan
-- check-package.mjs
-- cli.ts
+- appUpdatePreparation.test.ts
+- contained
 - Renderables
 - skills-manager design doc
 - `@opentui/core`
-- appUpdatePreparation.test.ts
 - dependencies
 - Test renderer
 - scripts
 - Open-source portability
 - run
-- Implementation slices and dependencies
-- Texture and sprite helpers
 - Method reference
 - `Node`
 - tui.ts
 - Security policy
-- terminalText.ts
 - `@opentui/react`
 - `@opentui/keymap`
-- startupConfig.test.ts
 - Other `@opentui/core` entry points
 - OpenTUI Skill
 
 ## God Nodes (most connected - your core abstractions)
-1. `SkillsManagerTui` - 118 edges
-2. `SoftwareUpdateService` - 48 edges
-3. `error()` - 46 edges
+1. `SkillsManagerTui` - 124 edges
+2. `SoftwareUpdateService` - 49 edges
+3. `error()` - 47 edges
 4. `Transaction` - 40 edges
-5. `assertApprovedSkillsRoot()` - 38 edges
-6. `prepareSourceChange()` - 32 edges
-7. `vitest` - 32 edges
-8. `approveSkillsRoot()` - 29 edges
-9. `quoteTerminalPath()` - 29 edges
-10. `previewPull()` - 28 edges
+5. `assertApprovedSkillsRoot()` - 39 edges
+6. `vitest` - 34 edges
+7. `quoteTerminalPath()` - 33 edges
+8. `approveSkillsRoot()` - 32 edges
+9. `prepareSourceChange()` - 32 edges
+10. `escapeTerminalSingleLine()` - 32 edges
 
 ## Surprising Connections (you probably didn't know these)
-- `Yoga` --references--> `Node`  [INFERRED]
-  .agents/skills/opentui/docs/reference/api-index.mdx → src/actions/gitTransaction.ts
 - `Capture a PCM stream` --references--> `error()`  [INFERRED]
+  .agents/skills/opentui/docs/application-apis/audio-capture.mdx → src/actions/boundary.ts
+- `Events and error actions` --references--> `error()`  [INFERRED]
   .agents/skills/opentui/docs/application-apis/audio-capture.mdx → src/actions/boundary.ts
 - `Record a WAV file` --references--> `error()`  [INFERRED]
   .agents/skills/opentui/docs/application-apis/audio-capture.mdx → src/actions/boundary.ts
@@ -186,55 +183,55 @@
 - **Enable/disable skill flow** — agents_enable_disable_mechanism, docs_superpowers_specs_2026_09_16_skills_manager_design_enable_disable_mechanism, src_actions_toggle, docs_superpowers_specs_2026_09_16_skills_manager_design_agent_repo [INFERRED 0.80]
 - **Provenance derivation pattern** — docs_superpowers_specs_2026_09_16_skills_manager_design_provenance, docs_superpowers_specs_2026_09_16_skills_manager_design_skill_lock_json, src_state_provenance, agents_provenance [INFERRED 0.80]
 
-## Communities (171 total, 32 thin omitted)
+## Communities (166 total, 32 thin omitted)
 
 ### Community 0 - "~/.agent universal skills repo"
-Cohesion: 0.15
-Nodes (7): ~/.agent universal skills repo, skills CLI, skills-manager (project), ~/.agent repo (design doc), User-owned skills repository (historical design), .skill-lock.json, UI: Status line
+Cohesion: 0.18
+Nodes (6): ~/.agent universal skills repo, skills CLI, ~/.agent repo (design doc), User-owned skills repository (historical design), .skill-lock.json, UI: Status line
 
 ### Community 1 - "package.json"
 Cohesion: 0.11
-Nodes (18): bin, skills-manager, cpu, engines, node, files, license, name (+10 more)
+Nodes (18): bin, skills-manager, bundleDependencies, cpu, engines, node, files, license (+10 more)
 
 ### Community 2 - "src/ui/App.tsx"
 Cohesion: 0.33
 Nodes (6): src/cli.tsx, src/ui/App.tsx, UI: Detail pane, src/ui/Detail.tsx, UI: List view, src/ui/List.tsx
 
-### Community 3 - "upstreamProvenance.ts"
-Cohesion: 0.24
-Nodes (17): LockEntry, SkillLockFile, directSkill(), HistoricalBaseline, listOrphanedReceipts(), matchUpstreamReceipt(), readExternalClaim(), readInstalledSource() (+9 more)
+### Community 3 - "types.ts"
+Cohesion: 0.19
+Nodes (15): Task 3: Repo scanner, checkDocumentBudget(), checkSyntaxDepth(), FrontmatterError, ParsedSkillDocument, parseSkillDocument(), SizeAndDepth, readFrontmatter() (+7 more)
 
-### Community 4 - "checkUpdates.ts"
+### Community 4 - "repo.ts"
+Cohesion: 0.16
+Nodes (13): Data model: reconciling three sources of truth, vitest, declaredAuthors(), countSkillFileLines(), listSkillFiles(), previewText(), readSkillFile(), readSkillSource() (+5 more)
+
+### Community 6 - "compilerOptions"
+Cohesion: 0.14
+Nodes (13): compilerOptions, allowJs, declaration, esModuleInterop, module, moduleResolution, outDir, resolveJsonModule (+5 more)
+
+### Community 7 - "SkillsManagerTui"
+Cohesion: 0.06
+Nodes (13): redactGitUrl(), UpdateComponent, SkillsCollection, Skill, escapeCharacter(), escapeTerminalMultiline(), escapeTerminalSingleLine(), quoteTerminalPath() (+5 more)
+
+### Community 8 - "softwareUpdateLifecycle.test.ts"
+Cohesion: 0.13
+Nodes (17): Activity, cacheFile(), COMMIT_A, COMMIT_B, digest(), NOW, privateFile(), releasePending (+9 more)
+
+### Community 9 - "checkUpdates.ts"
 Cohesion: 0.21
 Nodes (9): yaml, checkForUpdates(), checkOne(), CheckRunner, UnknownUpdateStatus, UpdateCheckReport, validCheckName(), validSourceEntry() (+1 more)
 
-### Community 6 - "compilerOptions"
-Cohesion: 0.15
-Nodes (12): compilerOptions, declaration, esModuleInterop, module, moduleResolution, outDir, resolveJsonModule, rootDir (+4 more)
-
-### Community 7 - "SkillsManagerTui"
-Cohesion: 0.07
-Nodes (11): redactGitUrl(), PreparedSkillChange, UpdateComponent, SkillsRootSelection, Skill, escapeTerminalSingleLine(), quoteTerminalPath(), errorMessage() (+3 more)
-
-### Community 8 - "repo.ts"
-Cohesion: 0.13
-Nodes (24): Task 3: Repo scanner, Data model: reconciling three sources of truth, checkDocumentBudget(), checkSyntaxDepth(), FrontmatterError, ParsedSkillDocument, parseSkillDocument(), SizeAndDepth (+16 more)
-
-### Community 9 - "ref_node_fs"
-Cohesion: 0.18
-Nodes (9): vitest, FileOpener, openFile(), openRepository(), openTarget(), findSkills(), parseSearchOutput(), SearchRunner (+1 more)
-
 ### Community 10 - "boundary.ts"
-Cohesion: 0.06
-Nodes (100): Task 6: Update flow (restore → update → re-disable), Task 9: Git status indicator, then App wiring (navigation, filter, actions), acquireLock(), ancestors(), ApprovedSkillsRoot, approveSkillsRoot(), assertApprovedSkillsRoot(), assertSnapshot() (+92 more)
+Cohesion: 0.07
+Nodes (94): Advanced Node.js FFI note, Task 6: Update flow (restore → update → re-disable), Task 9: Git status indicator, then App wiring (navigation, filter, actions), acquireLock(), ancestors(), ApprovedSkillsRoot, assertApprovedSkillsRoot(), assertSnapshot() (+86 more)
 
-### Community 12 - ".dispose"
-Cohesion: 0.16
-Nodes (14): `AudioCaptureStream`, `AudioRecorder`, Stream and recorder members, Connection cleanup, Members, state, and statistics, Disposal, Audio, Clipboard (+6 more)
+### Community 12 - "overrides"
+Cohesion: 0.67
+Nodes (3): overrides, skills, tar
 
 ### Community 13 - "appUpdateWorker.ts"
-Cohesion: 0.13
-Nodes (26): ActiveChild, assertDestination(), canonicalPath(), checkInterrupted(), ChildResult, contained(), displayPath(), executableWithin() (+18 more)
+Cohesion: 0.14
+Nodes (21): ActiveChild, assertDestination(), canonicalPath(), checkInterrupted(), ChildResult, displayPath(), HandledSignal, identity() (+13 more)
 
 ### Community 14 - "Solid bindings"
 Cohesion: 0.05
@@ -265,8 +262,8 @@ Cohesion: 0.10
 Nodes (20): Built-in helper summary, Create an HTML keymap, Create an OpenTUI keymap, Custom hosts, Focus hierarchy, Host cleanup, Host metadata, Host responsibilities (+12 more)
 
 ### Community 21 - "Streaming audio"
-Cohesion: 0.11
-Nodes (17): Buffering and backpressure, Choose an entry method, ICY metadata, Next, PCM buffering and completion, PCM format and ownership, Play a URL, Play decoded PCM (+9 more)
+Cohesion: 0.10
+Nodes (19): Buffering and backpressure, Choose an entry method, Connection cleanup, ICY metadata, Members, state, and statistics, Next, PCM buffering and completion, PCM format and ownership (+11 more)
 
 ### Community 22 - "ScrollBox"
 Cohesion: 0.10
@@ -276,13 +273,13 @@ Nodes (19): Additional properties, Availability, Basic usage, Bidirectional scro
 Cohesion: 0.12
 Nodes (15): Select an input device, Audio, Control voices and groups, Create the engine, Events and errors, Load sounds, Low-level start options, Mix PCM and inspect the master tap (+7 more)
 
-### Community 24 - "Audio capture and recording"
-Cohesion: 0.14
-Nodes (13): Audio capture and recording, Capture a PCM stream, Capture options, Capture start-option detail, Direct method reference, Exclusive capture ownership, Next, PCM stream behavior (+5 more)
+### Community 24 - ".dispose"
+Cohesion: 0.11
+Nodes (20): Audio capture and recording, `AudioCaptureStream`, `AudioRecorder`, Capture a PCM stream, Capture options, Capture start-option detail, Direct method reference, Events and error actions (+12 more)
 
 ### Community 25 - "Clipboard"
 Cohesion: 0.11
-Nodes (17): Cancellation, Clearing, Clipboard, Demo, Host-only usage, Limits and options, Next, Public service API (+9 more)
+Nodes (18): Cancellation, Clearing, Clipboard, Demo, Disposal, Host-only usage, Limits and options, Next (+10 more)
 
 ### Community 26 - "Testing"
 Cohesion: 0.18
@@ -292,9 +289,9 @@ Nodes (10): Framework tests, Keymap tests, ManualClock, MockTreeSitterClient, Mo
 Cohesion: 0.11
 Nodes (18): Choose client ownership, Client API, Configure a parser, Configure language injections, Configure the worker, Convert highlights to styled text, Global client, Handle errors and warnings (+10 more)
 
-### Community 28 - "Three.js WebGPU"
-Cohesion: 0.18
-Nodes (10): Lifecycle and API, Methods, Options and defaults, Options and defaults, Public export groups, Requirements, Runtime-loaded modules, Three.js WebGPU (+2 more)
+### Community 28 - "Texture and sprite helpers"
+Cohesion: 0.11
+Nodes (17): Lifecycle and API, Low-level canvas and Three namespace, Methods, Options and defaults, Options and defaults, Particles and explosions, Physics adapters, Public export groups (+9 more)
 
 ### Community 29 - "Code"
 Cohesion: 0.12
@@ -309,8 +306,8 @@ Cohesion: 0.14
 Nodes (13): Build a renderable, Choose the base class, Clean up ownership, Custom renderables, Handle coordinates, clipping, and buffering, Handle failures, Handle resize, Measure intrinsic size (+5 more)
 
 ### Community 32 - "SoftwareUpdateService"
-Cohesion: 0.05
-Nodes (43): Task 11: CLI entry point and manual smoke test, atomicPrivateJson(), attemptTimestamp(), canonicalCandidate(), COMPONENTS, Flight, overlaps(), PrivateJsonSnapshot (+35 more)
+Cohesion: 0.16
+Nodes (6): attemptTimestamp(), readPrivateJson(), responseText(), safeRegistry(), SoftwareUpdateService, service()
 
 ### Community 33 - "Input"
 Cohesion: 0.12
@@ -333,8 +330,8 @@ Cohesion: 0.12
 Nodes (15): Accepted sources, Encoded PNG retention, Errors and limits, Format behavior, Load and dispose an image, Load options, Metadata, NativeImage (+7 more)
 
 ### Community 38 - "appUpdateHandoff.ts"
-Cohesion: 0.24
-Nodes (17): canonicalPath(), checkoutRoot(), configuredCache(), entryIdentity(), globalInstallation(), isWithin(), npmConfig(), npmExecutable() (+9 more)
+Cohesion: 0.18
+Nodes (21): canonicalPath(), checkoutRoot(), configuredCache(), entryIdentity(), globalInstallation(), GlobalUpdateInstallation, isWithin(), npmConfig() (+13 more)
 
 ### Community 39 - "Yoga API"
 Cohesion: 0.24
@@ -364,9 +361,9 @@ Nodes (14): Images and pixels, Input, output, and width, Links, clipboard, and n
 Cohesion: 0.15
 Nodes (12): Availability, Basic usage, Events, Example: tabbed interface, Item selected, Keyboard navigation, Programmatic control, Related concepts (+4 more)
 
-### Community 48 - "NativeSpanFeed"
+### Community 48 - "softwareUpdates.ts"
 Cohesion: 0.15
-Nodes (12): Borrowed callback memory, Close and destruction, Drain and backpressure, Handler errors, Low-level example, Native producer statuses, NativeSpanFeed, Next (+4 more)
+Nodes (14): atomicPrivateJson(), canonicalCandidate(), COMPONENTS, Flight, overlaps(), PrivateJsonSnapshot, readPrivateJsonState(), SoftwareUpdateCheck (+6 more)
 
 ### Community 49 - "Box"
 Cohesion: 0.15
@@ -445,8 +442,8 @@ Cohesion: 0.20
 Nodes (9): 1. Retained state becomes dirty, 2. Yoga computes layout, 3. Render traversal composes cells, 4. Native code diffs and writes output, Image protocol resolution, Inspect frames, Next, Rendering pipeline (+1 more)
 
 ### Community 68 - "Runtime and platform support"
-Cohesion: 0.20
-Nodes (9): Advanced Node.js FFI note, Native artifacts, Next, Node.js permissions, Package requirements, Runtime and platform support, Runtime assets, Runtime versions (+1 more)
+Cohesion: 0.22
+Nodes (8): Native artifacts, Next, Node.js permissions, Package requirements, Runtime and platform support, Runtime assets, Runtime versions, Select the Linux libc
 
 ### Community 69 - "React keymap integration"
 Cohesion: 0.20
@@ -457,16 +454,16 @@ Cohesion: 0.20
 Nodes (9): Basic setup, Exports, Provider behavior, Related pages, Signal matchers, Solid keymap integration, Test the integration, `useBindings()` (+1 more)
 
 ### Community 72 - "appUpdateHandoff.test.ts"
-Cohesion: 0.14
-Nodes (11): repository, resetWorkspace(), stageRuntime(), startWorker(), transpiled(), updateFixture(), updateFixtures, updateProcesses (+3 more)
+Cohesion: 0.16
+Nodes (10): repository, resetWorkspace(), stageRuntime(), transpiled(), updateFixture(), updateFixtures, updateProcesses, updateWatchers (+2 more)
 
 ### Community 73 - "Application data paths"
 Cohesion: 0.20
 Nodes (9): Application data paths, Change the application name, Defaults, Directory creation, Next, Process-global lifecycle, Public API, Read paths (+1 more)
 
-### Community 74 - "OnboardingIO"
-Cohesion: 0.15
-Nodes (11): Build-time and startup values, Diagnostics, Environment variables, `OPENTUI_LIBC`, `OTUI_ASSET_ROOT`, `OTUI_TREE_SITTER_WORKER_PATH`, Remote sessions, Security-sensitive diagnostics (+3 more)
+### Community 74 - "Environment variables"
+Cohesion: 0.17
+Nodes (10): Build-time and startup values, Diagnostics, Environment variables, `OPENTUI_LIBC`, `OTUI_ASSET_ROOT`, `OTUI_TREE_SITTER_WORKER_PATH`, Remote sessions, Security-sensitive diagnostics (+2 more)
 
 ### Community 75 - "Components"
 Cohesion: 0.22
@@ -521,8 +518,8 @@ Cohesion: 0.16
 Nodes (13): Global constraints, skills-manager implementation plan, Task 10: Git panel (diff, commit, push), Task 1: Project scaffolding, Task 2: Types and provenance classification, Task 4: Enable/disable toggle, Task 5: `skills` CLI wrapper, Task 7: Display formatting (+5 more)
 
 ### Community 89 - "TypeScript Expert"
-Cohesion: 0.05
-Nodes (36): Advanced Patterns, Advanced Type System Expertise, AI-Assisted Development, Biome vs ESLint, CLI Debugging Tools, Code Organization, Code Review Checklist, Complex Error Patterns (+28 more)
+Cohesion: 0.06
+Nodes (35): Advanced Patterns, Advanced Type System Expertise, AI-Assisted Development, Biome vs ESLint, CLI Debugging Tools, Code Organization, Code Review Checklist, Current Best Practices (+27 more)
 
 ### Community 90 - "Getting started"
 Cohesion: 0.29
@@ -533,8 +530,8 @@ Cohesion: 0.29
 Nodes (6): Bun, Extraction ownership, Linux libc, Node asset manifest, Node.js SEA, Standalone executables
 
 ### Community 92 - "sandbox.ts"
-Cohesion: 0.14
-Nodes (17): cleanEnvironment(), execFileAsync, inspectSkillsRuntime(), invoke(), linuxArguments(), locatePackage(), MacGit, macProfile() (+9 more)
+Cohesion: 0.18
+Nodes (15): cleanEnvironment(), execFileAsync, inspectSkillsRuntime(), invoke(), linuxArguments(), locatePackage(), MacGit, macProfile() (+7 more)
 
 ### Community 93 - "Quickstart"
 Cohesion: 0.33
@@ -557,16 +554,16 @@ Cohesion: 0.50
 Nodes (3): APIs, Components, Packages
 
 ### Community 98 - "skillsCli.ts"
-Cohesion: 0.17
-Nodes (27): directoryIdentity(), fingerprintSkill(), addReviewFile(), applyPreparedChange(), approvedTextFiles(), assertOnlySelectedLockEntriesChanged(), cleanupWorkspace(), CliLock (+19 more)
+Cohesion: 0.15
+Nodes (30): checkedCliLockPath(), CliLockSnapshot, directoryIdentity(), fingerprintSkill(), snapshotCliLock(), addReviewFile(), applyPreparedChange(), approvedTextFiles() (+22 more)
 
 ### Community 107 - "compilerOptions"
 Cohesion: 0.06
 Nodes (33): compilerOptions, allowSyntheticDefaultImports, baseUrl, declaration, declarationMap, esModuleInterop, exactOptionalPropertyTypes, forceConsistentCasingInFileNames (+25 more)
 
-### Community 108 - "onboarding.ts"
-Cohesion: 0.18
-Nodes (14): chooseSkillsDirectory(), CompletedSelection, DirectoryCandidate, documentedSkillsDirectories(), InspectedSkillsDirectory, inspectSelectedSkillsDirectory(), isMissing(), OnboardingPrompt (+6 more)
+### Community 108 - "tui.test.ts"
+Cohesion: 0.05
+Nodes (59): Properties, Properties, Borrowed callback memory, Close and destruction, Drain and backpressure, Handler errors, Low-level example, Native producer statuses (+51 more)
 
 ### Community 109 - "ts_diagnostic.py"
 Cohesion: 0.05
@@ -577,8 +574,8 @@ Cohesion: 0.13
 Nodes (14): Best Practices, Branded Types, Conditional Types, Discriminated Unions, Generics, Mapped Types, Module Declarations, Template Literal Types (+6 more)
 
 ### Community 111 - "SSH"
-Cohesion: 0.13
-Nodes (15): Authentication, Basic server, Builder lifecycle, Cleanup, errors, and shutdown, Host keys, Install and runtime, Logging middleware, Middleware (+7 more)
+Cohesion: 0.12
+Nodes (16): Authentication, Basic server, Builder lifecycle, Cleanup, errors, and shutdown, Host keys, Install and runtime, Logging middleware, Middleware (+8 more)
 
 ### Community 112 - "devDependencies"
 Cohesion: 0.33
@@ -590,11 +587,11 @@ Nodes (43): Events and errors, Events, Error handling, `PluginErrorEvent`, `Plug
 
 ### Community 115 - "git.ts"
 Cohesion: 0.06
-Nodes (89): Root exports, Root engine, addRemoteApproved(), allowed(), allStatus(), blockingAncestor(), branchRemote(), checkRef() (+81 more)
+Nodes (90): Root exports, Root engine, Complex Error Patterns, addRemoteApproved(), allowed(), allStatus(), blockingAncestor(), branchRemote() (+82 more)
 
 ### Community 116 - "update.test.ts"
-Cohesion: 0.23
-Nodes (10): skills CLI (vercel-labs), prepareReplacement(), prepareUpdate(), prepareUpdates(), fixture(), gitRemote(), GitRemoteFixture, roots (+2 more)
+Cohesion: 0.10
+Nodes (33): skills CLI (vercel-labs), execa, applyCollectionChange(), applyCollectionChanges(), approvedSelection(), CollectionApplyResult, CollectionPreparationResult, discardCollectionChanges() (+25 more)
 
 ### Community 117 - "createTestRenderer"
 Cohesion: 0.29
@@ -602,39 +599,39 @@ Nodes (7): Testing, Test, Test interaction, Keyboard input, Testing strategy, Te
 
 ### Community 119 - "release-smoke.mjs"
 Cohesion: 0.12
-Nodes (16): args, exec, externalLock, git(), globalApp, globalBin, globalPrefix, home (+8 more)
+Nodes (14): args, externalLock, globalApp, globalBin, globalPrefix, home, launchTrace, manifest (+6 more)
 
 ### Community 120 - ".registry"
-Cohesion: 0.20
-Nodes (9): Basic usage, Example, Lifecycle and disposal, Optional convenience helper, Plugin failure placeholders, React plugin slots, `ReactSlotOptions` (for `createSlot`), `<Slot>` props (+1 more)
+Cohesion: 0.15
+Nodes (12): Basic usage, Example, Lifecycle and disposal, Optional convenience helper, Plugin failure placeholders, React plugin slots, `ReactSlotOptions` (for `createSlot`), `<Slot>` props (+4 more)
 
 ### Community 121 - "Embedded terminal"
-Cohesion: 0.12
-Nodes (16): Events and error actions, Attach a process, Availability, Cursor and paint, Draw VT output, Embedded terminal, Focus and keyboard, I/O model (+8 more)
+Cohesion: 0.13
+Nodes (14): Attach a process, Availability, Cursor and paint, Draw VT output, Embedded terminal, Focus and keyboard, I/O model, Limits and failures (+6 more)
 
-### Community 122 - "config.ts"
-Cohesion: 0.31
-Nodes (12): assertSafeStorage(), canonicalCandidate(), configDirectory(), INSTALL_ROOT, overlaps(), parseSavedSetup(), readSavedSetup(), readState() (+4 more)
+### Community 122 - "upstreamProvenance.ts"
+Cohesion: 0.25
+Nodes (17): approveSkillsRoot(), readManagedMetadata(), readParentSkillLock(), scanSkills(), LockEntry, directSkill(), HistoricalBaseline, listOrphanedReceipts() (+9 more)
 
-### Community 123 - "build-identity.mjs"
-Cohesion: 0.27
-Nodes (11): archiveIdentity(), captureBuildIdentity(), checkoutIdentity(), exec, generated, ignoredNonBuild(), objectHash(), root (+3 more)
+### Community 123 - "ref_node_child_process"
+Cohesion: 0.05
+Nodes (47): archiveIdentity(), captureBuildIdentity(), checkoutIdentity(), exec, generated, ignoredNonBuild(), objectHash(), root (+39 more)
 
 ### Community 124 - "Solid plugin slots"
-Cohesion: 0.20
-Nodes (9): Basic usage, Example, Lifecycle and disposal, Optional convenience helper, Plugin failure placeholders, `<Slot>` props, Solid plugin slots, `SolidSlotOptions` (for `createSlot`) (+1 more)
+Cohesion: 0.22
+Nodes (8): Basic usage, Example, Lifecycle and disposal, Optional convenience helper, Plugin failure placeholders, Solid plugin slots, `SolidSlotOptions` (for `createSlot`), What Solid adds
 
 ### Community 125 - "Lifecycle and cleanup"
-Cohesion: 0.17
-Nodes (11): Custom renderables, Destroy the renderer, Framework roots, Keep cleanup with creation, Lifecycle and cleanup, Next, Output streams and feeds, React (+3 more)
+Cohesion: 0.12
+Nodes (16): Audio, Clipboard, Custom renderables, Destroy the renderer, Framework roots, Keep cleanup with creation, Keymap and plugin slots, Lifecycle and cleanup (+8 more)
 
-### Community 126 - "appBuild.test.ts"
-Cohesion: 0.26
-Nodes (13): commitFixture(), environment(), extractArchive(), generate(), git(), productionBuildFixture(), project, readCompiledBuild() (+5 more)
+### Community 126 - "isRecord"
+Cohesion: 0.24
+Nodes (17): assertSafeStorage(), canonicalCandidate(), configDirectory(), configuredPaths(), INSTALL_ROOT, overlaps(), parseSavedCollection(), parseSavedSetup() (+9 more)
 
 ### Community 127 - "skills"
-Cohesion: 0.11
-Nodes (21): Background skill update checks, Skills CLI backend and immediate updates, Upstream skills versions, Vercel skills CLI updates, Execution order, Phase 1: P0 inert parsing and filesystem boundaries, Phase 2: P0 scope upstream CLI operations, Phase 3: P0 scope Git operations (+13 more)
+Cohesion: 0.12
+Nodes (19): Background skill update checks, Skills CLI backend and immediate updates, Upstream skills versions, Vercel skills CLI updates, 1. Prove and package build identity, 2. Add consent, scheduling, and comparison, 3. Add review and guarded handoff, 4. Refresh the Vercel skills CLI (+11 more)
 
 ### Community 128 - "Hooks"
 Cohesion: 0.20
@@ -644,21 +641,21 @@ Nodes (10): Hooks, `useBlur(handler)`, `useFocus(handler)`, `useKeyboard(handler
 Cohesion: 0.17
 Nodes (12): Application and CLI updates, Browse, Development, Git, More information, Onboarding, Paste this into your coding agent, Quick start (+4 more)
 
-### Community 130 - "tui.test.ts"
-Cohesion: 0.15
-Nodes (9): applications, commitFixture(), createTrackedTui(), execFileAsync, git(), initGit(), renderers, roots (+1 more)
+### Community 130 - "Releasing"
+Cohesion: 0.18
+Nodes (9): skills-manager (project), 1. Complete the implementation, 2. Resolve publication authorization, 3. Prepare the release commit, 4. Publish and maintain the PR, 5. Confirm the published release, 6. Check the live update path safely, 7. Synchronize and report (+1 more)
 
 ### Community 131 - "Portable open-source release plan"
-Cohesion: 0.12
-Nodes (16): Accepted decisions, Adoption and Git safety, Approved concurrency contract, Declared author and source, Earlier candidate checks and limits, Git safety, Network and mutation policy, Plan scope (+8 more)
+Cohesion: 0.08
+Nodes (24): Accepted decisions, Adoption and Git safety, Approved concurrency contract, Declared author and source, Earlier candidate checks and limits, Execution order, Git safety, Network and mutation policy (+16 more)
 
-### Community 132 - "check-package.mjs"
-Cohesion: 0.18
-Nodes (8): directories, expected, generatedAssets, inspectSources(), listed, manifest, requiredAssets, root
+### Community 132 - "appUpdatePreparation.test.ts"
+Cohesion: 0.20
+Nodes (7): Task 11: CLI entry point and manual smoke test, typescript, BuildIdentity, readBuildIdentity(), cleanBuild, originalEnv, prepared
 
-### Community 133 - "cli.ts"
-Cohesion: 0.42
-Nodes (6): errorText(), main(), CliOptions, helpText, parseCliOptions(), runtimeError()
+### Community 133 - "contained"
+Cohesion: 0.67
+Nodes (4): contained(), executableWithin(), installedApp(), packageFromApp()
 
 ### Community 134 - "Renderables"
 Cohesion: 0.25
@@ -671,10 +668,6 @@ Nodes (3): Decisions, skills-manager design doc, Tech stack: TypeScript, Ink, ex
 ### Community 137 - "`@opentui/core`"
 Cohesion: 0.20
 Nodes (10): Buffers, editing, animation, and effects, Components and component helpers, Images, audio, and native span output, Input and selection, Low-level native binding exports, `@opentui/core`, Plugins, console, and process services, Renderer and render tree (+2 more)
-
-### Community 138 - "appUpdatePreparation.test.ts"
-Cohesion: 0.25
-Nodes (6): typescript, PreparedUpdateHandoff, ApplicationUpdateHandoff, cleanBuild, originalEnv, prepared
 
 ### Community 139 - "dependencies"
 Cohesion: 0.40
@@ -690,19 +683,11 @@ Nodes (5): scripts, build, dev, prepare, test
 
 ### Community 142 - "Open-source portability"
 Cohesion: 0.09
-Nodes (22): Application update planning, Automated releases, Browse category labels, Concurrency limits, Context, Decision, Existing repository choice, Hosted history replacement (+14 more)
+Nodes (23): Application update planning, Automated releases, Browse category labels, Concurrency limits, Context, Decision, Existing repository choice, Hosted history replacement (+15 more)
 
 ### Community 143 - "run"
 Cohesion: 0.31
-Nodes (10): browseInTerminal(), missing(), put(), run(), assertBrowseSafety(), prepare(), snapshot(), visit() (+2 more)
-
-### Community 144 - "Implementation slices and dependencies"
-Cohesion: 0.33
-Nodes (6): 1. Prove and package build identity, 2. Add consent, scheduling, and comparison, 3. Add review and guarded handoff, 4. Refresh the Vercel skills CLI, 5. Update affected interfaces and documentation, Implementation slices and dependencies
-
-### Community 145 - "Texture and sprite helpers"
-Cohesion: 0.29
-Nodes (7): Low-level canvas and Three namespace, Particles and explosions, Physics adapters, Resources and instancing, Sprite animation, Texture and sprite helpers, Textures and basic sprites
+Nodes (13): browseInTerminal(), collectionInTerminal(), exec, git(), inspectRefreshedSession(), missing(), put(), run() (+5 more)
 
 ### Community 146 - "Method reference"
 Cohesion: 0.33
@@ -713,16 +698,12 @@ Cohesion: 0.33
 Nodes (6): Baselines and containing blocks, Enum styles, Factories and tree ownership, Layout state, `Node`, Numeric and value styles
 
 ### Community 148 - "tui.ts"
-Cohesion: 0.10
-Nodes (23): GlobalUpdateInstallation, UpdateTarget, filterSkills(), SkillScope, SkillState, formatSkillSource(), checkSummary(), colors (+15 more)
+Cohesion: 0.08
+Nodes (30): FileOpener, openFile(), openRepository(), openTarget(), findSkills(), parseSearchOutput(), SearchRunner, SkillSearchResult (+22 more)
 
 ### Community 149 - "Security policy"
 Cohesion: 0.25
 Nodes (8): Application and CLI updates, Git and remote actions, Release status, Remote actions and privacy, Report a vulnerability, Security policy, Selecting and changing skills, Threat model
-
-### Community 150 - "terminalText.ts"
-Cohesion: 0.60
-Nodes (3): escapeCharacter(), escapeTerminalMultiline(), selectSkillsDirectoryInTui()
 
 ### Community 151 - "`@opentui/react`"
 Cohesion: 0.67
@@ -731,10 +712,6 @@ Nodes (3): `@opentui/react`, Other React entry points, Root exports
 ### Community 157 - "`@opentui/keymap`"
 Cohesion: 0.40
 Nodes (5): Addons, Extras and graph, Frameworks and runtime modules, `@opentui/keymap`, Testing and hosts
-
-### Community 158 - "startupConfig.test.ts"
-Cohesion: 0.22
-Nodes (7): Properties, Properties, Public wrapper API, DirectorySelectionOptions, options(), saveSelection(), scripted()
 
 ### Community 160 - "Other `@opentui/core` entry points"
 Cohesion: 0.40
@@ -745,24 +722,24 @@ Cohesion: 0.25
 Nodes (8): Choose packages, Current skill entry pages, OpenTUI Skill, Path invariant, Quick routing by intent, Reading order by area, Terminal layout defaults, Working rules
 
 ## Knowledge Gaps
-- **1108 isolated node(s):** `ImportOptions`, `Journal`, `JournalMove`, `ChildResult`, `Operation` (+1103 more)
-  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1300 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
+- **1133 isolated node(s):** `$schema`, `display`, `strict`, `noUncheckedIndexedAccess`, `noImplicitOverride` (+1128 more)
+  These have ≤1 connection - possible missing edges or undocumented components. (Counts symbols only; 1327 node(s) total have ≤1 connection when file, concept and rationale nodes are included.)
 - **32 thin communities (<3 nodes) omitted from report** — run `graphify query` to explore isolated nodes.
 
 ## Suggested Questions
 _Questions this graph is uniquely positioned to answer:_
 
-- **Why does `error()` connect `boundary.ts` to `cli.ts`, `OnboardingIO`, `onboarding.ts`, `Custom keymap addons`, `gitTransaction.ts`, `Core keymap API`, `git.ts`, `Streaming audio`, `update.test.ts`, `Audio`, `Audio capture and recording`, `Embedded terminal`, `Syntax highlighting with Tree-sitter`, `Clipboard`?**
-  _High betweenness centrality (0.124) - this node is a cross-community bridge._
-- **Why does `SoftwareUpdateService` connect `SoftwareUpdateService` to `tui.test.ts`, `SkillsManagerTui`, `.dispose`, `tui.ts`, `.registry`?**
-  _High betweenness centrality (0.085) - this node is a cross-community bridge._
-- **Why does `skills()` connect `skills` to `skills-manager`, `tui.test.ts`, `Portable open-source release plan`, `boundary.ts`, `appUpdatePreparation.test.ts`, `Implementation slices and dependencies`, `tui.ts`, `Security policy`, `Global constraints`, `startupConfig.test.ts`?**
+- **Why does `error()` connect `boundary.ts` to `Environment variables`, `ref_node_child_process`, `tui.test.ts`, `Custom keymap addons`, `gitTransaction.ts`, `Core keymap API`, `update.test.ts`, `Streaming audio`, `git.ts`, `Audio`, `.dispose`, `Clipboard`, `Syntax highlighting with Tree-sitter`?**
+  _High betweenness centrality (0.081) - this node is a cross-community bridge._
+- **Why does `SoftwareUpdateService` connect `SoftwareUpdateService` to `appUpdatePreparation.test.ts`, `SkillsManagerTui`, `softwareUpdateLifecycle.test.ts`, `tui.test.ts`, `softwareUpdates.ts`, `tui.ts`, `.dispose`, `ref_node_child_process`, `.registry`?**
   _High betweenness centrality (0.078) - this node is a cross-community bridge._
-- **Are the 24 inferred relationships involving `error()` (e.g. with `Capture a PCM stream` and `Events and error actions`) actually correct?**
-  _`error()` has 24 INFERRED edges - model-reasoned connections that need verification._
-- **What connects `ImportOptions`, `Journal`, `JournalMove` to the rest of the system?**
-  _1108 weakly-connected nodes found - possible documentation gaps or missing edges._
+- **Why does `createTestRenderer()` connect `createTestRenderer` to `Other `@opentui/core` entry points`, `Keyboard input`, `React keymap integration`, `Solid keymap integration`, `tui.test.ts`?**
+  _High betweenness centrality (0.071) - this node is a cross-community bridge._
+- **Are the 25 inferred relationships involving `error()` (e.g. with `Capture a PCM stream` and `Events and error actions`) actually correct?**
+  _`error()` has 25 INFERRED edges - model-reasoned connections that need verification._
+- **What connects `$schema`, `display`, `strict` to the rest of the system?**
+  _1133 weakly-connected nodes found - possible documentation gaps or missing edges._
 - **Should `package.json` be split into smaller, more focused modules?**
   _Cohesion score 0.10526315789473684 - nodes in this community are weakly interconnected._
-- **Should `SkillsManagerTui` be split into smaller, more focused modules?**
-  _Cohesion score 0.06616563513115237 - nodes in this community are weakly interconnected._
+- **Should `compilerOptions` be split into smaller, more focused modules?**
+  _Cohesion score 0.14285714285714285 - nodes in this community are weakly interconnected._

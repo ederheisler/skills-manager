@@ -250,3 +250,22 @@ The user explicitly rejected custom C helpers, helper executables, and compiler 
 This decision removes the former operating-system confinement guarantee for local filesystem and Git actions. Keep explicit approvals, normalized paths, root identity and stale-preview checks, refusal to follow skill links to mutate their targets, hardlink and special-file refusals, serialized app operations, scoped Git paths, preservation of unrelated staged and unstaged content, and recoverable changes. External or hostile concurrent edits and Git commands remain unsupported; in-process checks must not be described as atomic pathname guards.
 
 The Vercel skills CLI remains the backend for discovery, installation, checks, and updates. Its existing remote operating-system sandbox is unchanged and must still fail closed when unavailable. The normal `npx` launch requires no end-user compiler. Prior native-helper verification records describe the superseded architecture, not evidence for this cutover.
+
+## Multiple skills folders
+
+Date: 2026-12-02
+
+The user approved a configurable collection of Universal `~/.agents/skills`, Claude Code `~/.claude/skills`, and custom folders. Onboarding detects the standard folders and lets users select either or both. Each folder stays in place. The app must not move, merge, or link folders to combine them.
+
+Combined browsing shows each entry's location. Equal names in different physical folders remain separate entries. Paths to the same physical folder appear once. Enable, disable, remove, and update use the existing entry's folder, disabled directory, receipts, and CLI-generated tracking.
+
+The saved default install destination is independent of browse visibility. Onboarding asks for it, and configuration can change it later. Installation review shows `Install to` and lets the user choose another configured folder. One destination is the default. Multiple destinations require an explicit choice, run separately, and report partial failures without claiming an atomic operation.
+
+Git remains scoped to one explicitly active skills folder and repository at a time. The app does not combine repository histories. An explicit `--skills-dir` remains a one-folder launch override and does not replace the saved collection. Application updates keep the collection and default, or the intentional launch override.
+
+This supersedes the single-folder selection and removed-directory-switch choices in [Persisted setup and existing installer tracking](#persisted-setup-and-existing-installer-tracking). That section records the earlier rationale. Existing saved setup keeps its original folder as the collection and default destination.
+
+The Vercel skills CLI remains the backend. Configuring another folder does not authorize writes through a skill link. Root identity, stale-preview checks, per-folder locks, and separate action approvals remain required.
+
+The user explicitly required no layout changes. Keep the existing pane geometry, headers, footer spacing, and control order. Show folder context by appending text, and use the existing dialog patterns for configuration and install destinations. This feature does not authorize a UI redesign.
+

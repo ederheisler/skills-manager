@@ -219,9 +219,12 @@ export class SoftwareUpdateService {
   #registryRefresh?: Promise<void>;
   #disposed = false;
 
-  constructor(skillsDir: string, options?: { onChange?: () => void }) {
-    if (!skillsDir || !path.isAbsolute(skillsDir) || skillsDir.includes("\0")) throw new Error("An absolute skills directory is required.");
-    this.#knownRoots.add(path.resolve(skillsDir));
+  constructor(skillsDirs: string | readonly string[], options?: { onChange?: () => void }) {
+    const roots = typeof skillsDirs === "string" ? [skillsDirs] : skillsDirs;
+    if (roots.length === 0 || roots.some((root) => !root || !path.isAbsolute(root) || root.includes("\0"))) {
+      throw new Error("An absolute skills directory is required.");
+    }
+    for (const root of roots) this.#knownRoots.add(path.resolve(root));
     this.#onChange = options?.onChange;
   }
 

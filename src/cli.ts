@@ -66,7 +66,7 @@ async function main(): Promise<void> {
       if (!renderer.isDestroyed) renderer.destroy();
       return;
     }
-    app = new SkillsManagerTui(renderer, onboarding.root, { startupWarnings: onboarding.warnings });
+    app = new SkillsManagerTui(renderer, onboarding.collection, { startupWarnings: onboarding.warnings });
     await app.start();
     const outcome = await app.waitForExit();
     if (outcome === null) {
