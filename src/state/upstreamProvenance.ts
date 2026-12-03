@@ -1,7 +1,7 @@
 import { lstat, readdir, realpath } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
-import { approveSkillsRoot, assertApprovedSkillsRoot, fingerprintSkillContents, readManagedMetadata, readParentSkillLock, snapshotCliLock, type ApprovedSkillsRoot } from "../actions/boundary.js";
+import { approveSkillsRoot, assertApprovedSkillsRoot, fingerprintSkillContents, globalCliLockPath, readManagedMetadata, readParentSkillLock, snapshotCliLock, type ApprovedSkillsRoot } from "../actions/boundary.js";
 import type { LockEntry } from "./types.js";
 import { isLockEntry, isRecord } from "./validation.js";
 
@@ -108,6 +108,58 @@ export async function physicalRootIdentity(approved: ApprovedSkillsRoot): Promis
   await assertApprovedSkillsRoot(approved);
   return { device: stat.dev.toString(), inode: stat.ino.toString() };
 }
+export interface SuspendedCliRecord { scope: "root" | "global"; entry: Record<string, unknown> }
+export interface SuspendedCliTracking {
+  version: 1;
+  root: string;
+  rootIdentity: { device: string; inode: string };
+  name: string;
+  records: SuspendedCliRecord[];
+}
+
+/** Preserve opaque installer evidence, without asserting unchanged content or ownership. */
+export async function readSuspendedCliTracking(root: ApprovedSkillsRoot, name: string): Promise<SuspendedCliTracking | null> {
+  const text = await readManagedMetadata(root.path, name, root);
+  if (text === null) return null;
+  let metadata: unknown;
+  try { metadata = JSON.parse(text); } catch { return null; }
+  const tracking = isRecord(metadata) ? metadata.cliTracking : null;
+  if (!isRecord(tracking) || tracking.version !== 1 || tracking.root !== root.path || tracking.name !== name
+    || !isRecord(tracking.rootIdentity) || !Array.isArray(tracking.records) || !tracking.records.length
+    || tracking.records.length > 2) return null;
+  const identity = await physicalRootIdentity(root);
+  if (tracking.rootIdentity.device !== identity.device || tracking.rootIdentity.inode !== identity.inode) return null;
+  const scopes = new Set<string>();
+  for (const record of tracking.records) {
+    if (!isRecord(record) || (record.scope !== "root" && record.scope !== "global") || !isRecord(record.entry)
+      || scopes.has(record.scope)) return null;
+    scopes.add(record.scope);
+  }
+  return tracking as unknown as SuspendedCliTracking;
+}
+
+export async function suspendedCliMetadata(root: ApprovedSkillsRoot, name: string, records: SuspendedCliRecord[], existing?: string): Promise<string | null> {
+  const text = existing ?? await readManagedMetadata(root.path, name, root);
+  const metadata: unknown = text === null ? {} : JSON.parse(text);
+  if (!isRecord(metadata)) throw new Error("Invalid managed skill metadata; preserving it.");
+  const { cliTracking: previous, ...rest } = metadata;
+  void previous;
+  if (!records.length) return Object.keys(rest).length ? JSON.stringify(rest) : null;
+  const cliTracking: SuspendedCliTracking = { version: 1, root: root.path,
+    rootIdentity: await physicalRootIdentity(root), name, records };
+  return JSON.stringify({ ...rest, cliTracking });
+}
+
+/** Normalize only the app's view; the archived/published CLI record remains opaque. */
+export function cliSourceEntry(saved: unknown): LockEntry | null {
+  if (!isRecord(saved)) return null;
+  const entry = { ...saved, skillPath: saved.skillPath === undefined ? "" : saved.skillPath,
+    skillFolderHash: saved.skillFolderHash === undefined ? "" : saved.skillFolderHash };
+  if (!isLockEntry(entry) || !validSourceEntry(entry) || path.win32.isAbsolute(entry.skillPath)
+    || entry.skillPath.includes("\\") || (entry.skillPath && entry.skillPath.split("/").some((part) => !part || part === "." || part === ".."))) return null;
+  return entry;
+}
+
 
 async function readReceipt(root: string, name: string, approved: ApprovedSkillsRoot): Promise<(SourceAssociation & { fingerprint: string }) | null> {
   if (!validName(name)) return null;
@@ -210,11 +262,7 @@ export async function cliLockPath(skillsDir: string): Promise<string> {
   const root = await realpath(skillsDir);
   const home = path.resolve(homedir());
   const defaultRoot = await realpath(path.join(home, ".agents", "skills")).catch(() => null);
-  const xdg = process.env.XDG_STATE_HOME;
-  const globalLock = xdg
-    ? path.resolve(xdg, "skills", ".skill-lock.json")
-    : path.join(home, ".agents", ".skill-lock.json");
-  if (root === defaultRoot) return globalLock;
+  if (root === defaultRoot) return globalCliLockPath();
   return path.join(root, ".skills-manager", "skills", ".skill-lock.json");
 }
 
@@ -227,6 +275,11 @@ export async function readExternalClaim(skillsDir: string, skillPath: string, na
   }
   const selected = await selectedSkill(skillsDir, skillPath, name);
   if (!selected) return null;
+  if (path.dirname(selected.target) === path.join(selected.root, ".disabled_skills")) {
+    const suspended = await readSuspendedCliTracking(approved ?? await approveSkillsRoot(selected.root), name);
+    const saved = suspended?.records.find((record) => record.scope === "root") ?? suspended?.records[0];
+    if (saved) return cliSourceEntry(saved.entry);
+  }
   const lockPath = await cliLockPath(selected.root);
   let text: string | null;
   try {
@@ -254,17 +307,7 @@ export async function readExternalClaim(skillsDir: string, skillPath: string, na
   let raw: unknown;
   try { raw = JSON.parse(text); } catch { return null; }
   if (!isRecord(raw) || raw.version !== 3 || !isRecord(raw.skills) || !Object.hasOwn(raw.skills, name)) return null;
-  const saved = raw.skills[name];
-  if (!isRecord(saved)) return null;
-  const entry = {
-    ...saved,
-    skillPath: saved.skillPath === undefined ? "" : saved.skillPath,
-    skillFolderHash: saved.skillFolderHash === undefined ? "" : saved.skillFolderHash,
-  };
-  if (!isLockEntry(entry) || !validSourceEntry(entry)
-    || path.win32.isAbsolute(entry.skillPath) || entry.skillPath.includes("\\")
-    || (entry.skillPath && entry.skillPath.split("/").some((part) => !part || part === "." || part === ".."))) return null;
-  return entry;
+  return cliSourceEntry(raw.skills[name]);
 }
 
 /** Read the current saved source; neither a receipt nor an external record proves origin. */

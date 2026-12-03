@@ -4,6 +4,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { approveSkillsRoot, fingerprintTree, recoverSkills, withSkillsLock, type ApprovedSkillsRoot } from "../../src/actions/boundary.js";
 import { disableSkill, enableSkill } from "../../src/actions/toggle.js";
+import { cliLockPath } from "../../src/state/upstreamProvenance.js";
+import { scanSkills } from "../../src/state/repo.js";
+import { removeManagedSkill } from "../../src/actions/remove.js";
 
 let sandbox: string;
 let skillsDir: string;
@@ -59,6 +62,60 @@ describe("skill toggles at the selected directory", () => {
     expect([lockAfter.ino, lockAfter.mode, lockAfter.mtimeMs]).toEqual([
       lockBefore.ino, lockBefore.mode, lockBefore.mtimeMs,
     ]);
+  });
+
+  it("restores archived evidence without hiding inherited sibling sources", async () => {
+    const original = {
+      source: "owner/repo", sourceType: "github", sourceUrl: "https://github.com/owner/repo.git",
+      skillPath: "skills/foo", skillFolderHash: "a".repeat(64), ref: "saved-branch", opaque: { keep: true },
+      installedAt: "2026-12-02T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const sibling = { ...original, skillPath: "skills/bar" };
+    await mkdir(join(skillsDir, "bar"));
+    await writeFile(join(skillsDir, "bar", "SKILL.md"), "---\nname: bar\ndescription: Sibling\n---\n");
+    await writeFile(lockFile, JSON.stringify({ version: 3, skills: { foo: original, bar: sibling }, opaqueTopLevel: true }));
+    await disableSkill(root, "foo", await fingerprintTree(join(skillsDir, "foo")));
+    const changedParent = {
+      version: 3, skills: { foo: { ...original, source: "different/repo", sourceUrl: "https://github.com/different/repo.git" }, bar: sibling },
+      opaqueTopLevel: true,
+    };
+    const inheritedText = JSON.stringify(changedParent);
+    await writeFile(lockFile, inheritedText);
+
+    await enableSkill(root, "foo", await fingerprintTree(join(skillsDir, ".disabled_skills", "foo")));
+
+    const scanned = await scanSkills(skillsDir);
+    expect(scanned.find((entry) => entry.name === "bar")?.recordedSource?.source).toBe(sibling.source);
+    expect(scanned.find((entry) => entry.name === "foo")?.recordedSource?.source).toBe(original.source);
+    expect(JSON.parse(await readFile(await cliLockPath(skillsDir), "utf8"))).toEqual({
+      ...changedParent, skills: { foo: original, bar: sibling },
+    });
+    await expect(readFile(lockFile, "utf8")).resolves.toBe(inheritedText);
+  });
+
+  it.each(["disable", "remove"] as const)("does not recreate an inherited %s record when another skill is re-enabled", async (operation) => {
+    const foo = {
+      source: "owner/repo", sourceType: "github", sourceUrl: "https://github.com/owner/repo.git",
+      skillPath: "skills/foo", skillFolderHash: "a".repeat(64),
+      installedAt: "2026-12-02T00:00:00.000Z", updatedAt: "2026-12-02T00:00:00.000Z",
+    };
+    const bar = { ...foo, skillPath: "skills/bar" };
+    const inheritedText = JSON.stringify({ version: 3, skills: { foo, bar }, opaqueTopLevel: true });
+    await writeFile(lockFile, inheritedText);
+    const selected = join(skillsDir, "bar");
+    await mkdir(selected);
+    await writeFile(join(selected, "SKILL.md"), "---\nname: bar\ndescription: Sibling\n---\n");
+    if (operation === "disable") await disableSkill(root, "bar", await fingerprintTree(selected));
+    else await removeManagedSkill(root, "bar", selected, await fingerprintTree(selected));
+    await disableSkill(root, "foo", await fingerprintTree(join(skillsDir, "foo")));
+
+    await enableSkill(root, "foo", await fingerprintTree(join(skillsDir, ".disabled_skills", "foo")));
+
+    expect(JSON.parse(await readFile(await cliLockPath(skillsDir), "utf8")).skills).toEqual({ foo });
+    const scanned = await scanSkills(skillsDir);
+    expect(scanned.find((entry) => entry.name === "foo")?.enabled).toBe(true);
+    expect(scanned.find((entry) => entry.name === "bar")?.enabled).not.toBe(true);
+    await expect(readFile(lockFile, "utf8")).resolves.toBe(inheritedText);
   });
 
   it("keeps using the approved target when a selected root link is retargeted", async () => {

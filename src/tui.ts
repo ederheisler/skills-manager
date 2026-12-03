@@ -1498,6 +1498,7 @@ export class SkillsManagerTui {
           `To: ${quoteTerminalPath(destination)}`,
           `Entry: ${skill.entryKind}${skill.linkTarget !== null ? ` -> ${quoteTerminalPath(skill.linkTarget)}` : ""}`,
           "Moves only this entry; dependent links may dangle until it returns.",
+          "Synchronizes this skill's CLI tracking. Other active agent copies keep their shared record.",
         ],
         returnMode: "browse",
         approve: async () => {
@@ -1529,6 +1530,7 @@ export class SkillsManagerTui {
           `Entry: ${skill.entryKind}${skill.linkTarget !== null ? ` -> ${quoteTerminalPath(skill.linkTarget)}` : ""}`,
           "Ownership: unknown. Local changes: unknown without a trusted baseline.",
           "A link is unlinked, not followed. Removal is irreversible after recovery cleanup.",
+          "Clears this skill's CLI record after its last active agent copy disappears.",
           "Durability depends on filesystem support; recovery may require attention after interruption.",
         ],
         returnMode: "browse",

@@ -221,7 +221,7 @@ Date: 2026-11-09
 
 The user reaffirmed that the underlying `skills` CLI is the backend for managing skills, including getting and updating them. The app adds terminal interaction and filesystem safeguards, not a second implementation of discovery, update detection, or installation. Use the CLI's `find`, `add`, `check`, and `update` operations and preserve its generated tracking.
 
-Approved operations may publish the CLI-generated installer lock as well as skill files. This supersedes the read-only installer-lock rule for installation and update actions; browsing and checks remain read-only. Preserve unrelated lock entries and refuse stale or unsafe destinations.
+Approved installation, update, enable, disable, and removal actions can publish selected CLI tracking. Browsing, adoption, and checks stay read-only. Upstream repository locks remain read-only. Preserve unrelated entries and refuse stale or unsafe destinations.
 
 The user explicitly chose immediate updates: `u` updates the selected skill and `p` updates all available skills, without source confirmation or a full-content review. The keypress authorizes the update. Progress and failures remain visible. This supersedes the reviewed-update requirement in [Background skill update checks](#background-skill-update-checks); installation and replacement confirmations are unchanged.
 
@@ -272,6 +272,8 @@ Git remains scoped to one explicitly active skills folder and repository at a ti
 This supersedes the single-folder selection and removed-directory-switch choices in [Persisted setup and existing installer tracking](#persisted-setup-and-existing-installer-tracking). That section records the earlier rationale. Existing saved setup keeps its original folder as the collection and default destination.
 
 The Vercel skills CLI remains the backend. Configuring another folder does not authorize writes through a skill link. Root identity, stale-preview checks, per-folder locks, and separate action approvals remain required.
+
+Disable and remove clear a shared CLI record after the last active agent copy disappears. Native moves and link handling remain unchanged. Disable preserves the exact CLI source record for re-enable and for disabled checks, updates, and replacements. A global write requires a proven global placement, physical alias, or backing link. An unrelated custom folder cannot change global tracking by name alone. A conflicting record stops re-enable instead of overwriting another installation's tracking.
 
 The user explicitly required no layout changes. Keep the existing pane geometry, headers, footer spacing, and control order. Show folder context by appending text, and use the existing dialog patterns for configuration and install destinations. This feature does not authorize a UI redesign.
 

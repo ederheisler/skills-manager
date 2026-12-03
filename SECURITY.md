@@ -44,7 +44,9 @@ Optional Git actions require Git 2.48 or later. Commits and pulls require Git's 
 
 Local skills work without Git. Onboarding runs inside the terminal app and does not ask about Git. Pressing `g` opens Git view and offers initialization if the selected directory has no repository. Initialization requires explicit confirmation; `i` in Git view can reopen that confirmation. The app never automatically initializes Git, commits, changes a remote, or pushes.
 
-Skill content writes and local commits are limited to the selected skills directory. Installation and update actions also publish the underlying CLI's generated tracking lock. Commit previews list the exact skill paths. Unrelated staged and unstaged files and transient recovery data stay outside the commit. The app does not add exclusions or untrack files.
+Skill content writes and local commits are limited to the selected skills directory. Approved skill actions also synchronize their selected CLI records. Commit previews list the exact skill paths. Unrelated staged and unstaged files and transient recovery data stay outside the commit. The app does not add exclusions or untrack files.
+
+The shared global catalog requires proof that the selected entry belongs to a CLI global placement or backs its link. Another active copy keeps its shared record. A matching name in an unrelated custom folder grants no global authority. Upstream repository locks remain read-only.
 
 Push is an explicit action in Git view. A push sends branch history for the entire repository, including commits outside the selected skills directory. Push does not preserve uncommitted files. Review the actual repository, redacted destination, branch, upstream, and history before approval. Create a remote outside the app and make sure that its provider grants access only to the intended readers. Git cannot determine destination privacy from a URL. The app does not create provider repositories, change their visibility, or overwrite existing remotes.
 
@@ -90,7 +92,9 @@ The boundary confines the upstream process's filesystem access. It is not a gene
 
 The `skills` CLI is the backend for discovery, installation, checks, and updates. The app invokes its commands rather than reimplementing source discovery, update comparisons, or installation decisions. `u` and `p` authorize immediate updates with visible progress and failures, without source or full-content confirmations. Installation and replacement retain their reviews.
 
-The CLI runs in disposable isolation. Its generated skill files and complete tracking lock are published through filesystem safeguards; the app does not merge or independently calculate upstream versions. Publication refuses stale or unsafe destinations and preserves unrelated tracking. Disabled skills remain disabled. A failure after some files were applied is reported as partial; these multi-file operations are not atomic.
+The CLI runs in disposable isolation. The app publishes its generated files and source records through filesystem safeguards. It does not calculate upstream versions. Disabled source records stay in owned metadata, not an active catalog without another active copy.
+
+Publication refuses stale or unsafe destinations and preserves unrelated tracking. Disabled skills remain disabled. A failure after some files were applied is reported as partial. These multi-file operations are not atomic.
 
 Link-mode updates are refused because temporary checkout links cannot be published safely. Remote replacements must use the CLI's skill name; the app does not synthesize rename aliases.
 

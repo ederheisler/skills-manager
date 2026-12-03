@@ -2,17 +2,24 @@ import { AsyncLocalStorage } from "node:async_hooks";
 import { createHash, randomUUID, type Hash } from "node:crypto";
 import { constants, type BigIntStats } from "node:fs";
 import { chmod, copyFile, lstat, mkdir, open, readdir, readlink, realpath, rename, rmdir, unlink } from "node:fs/promises";
-import { hostname, tmpdir } from "node:os";
+import { homedir, hostname, tmpdir } from "node:os";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
+import { isDeepStrictEqual } from "node:util";
+import { globalCatalogUse, globalSkillDirectories } from "./cliDirectories.js";
+import { isRecord } from "../state/validation.js";
 
 export interface ApprovedSkillsRoot { path: string; identity: string }
 export interface CliLockSnapshot { path: string; identity: string; parentIdentity: string; content: string }
+export interface CliLockPublication { snapshot: CliLockSnapshot; content: string }
+export interface SkillTrackingTransition { metadata?: string | null; locks?: CliLockPublication[] }
 
 const marker = "skills-manager-owned-state-v1\n";
 const sessions = new AsyncLocalStorage<{ root: ApprovedSkillsRoot; active: boolean; queue: Promise<unknown> }>();
+const cliSessions = new AsyncLocalStorage<ReadonlySet<string>>();
 const queues = new Map<string, Promise<unknown>>();
 const cliLockLimit = 1024 * 1024;
+const journalLimit = 8 * cliLockLimit + 64 * 1024;
 const noFollow = constants.O_NOFOLLOW | constants.O_NONBLOCK;
 const statePath = (root: ApprovedSkillsRoot): string => path.join(root.path, ".skills-manager");
 const error = (code: string, message: string): Error => Object.assign(new Error(message), { code });
@@ -519,6 +526,28 @@ function checkedCliLockContent(content: string): Buffer {
   if (typeof content !== "string" || Buffer.byteLength(content) > cliLockLimit || Buffer.from(content).toString() !== content) throw new Error("CLI lock content must be valid UTF-8 within the byte limit");
   return Buffer.from(content);
 }
+export function globalCliLockPath(): string {
+  return process.env.XDG_STATE_HOME
+    ? path.resolve(process.env.XDG_STATE_HOME, "skills", ".skill-lock.json")
+    : path.join(homedir(), ".agents", ".skill-lock.json");
+}
+
+/** Hold shared catalog authority across the last-copy decision and native mutation. */
+export async function withCliLocks<T>(paths: readonly string[], action: () => Promise<T>): Promise<T> {
+  const keys = [...new Set(paths)].sort().map((file) => { checkedCliLockPath(file); return `cli:${file}`; });
+  const acquire = async (index: number): Promise<T> => {
+    const key = keys[index];
+    if (!key) return action();
+    if (cliSessions.getStore()?.has(key)) return acquire(index + 1);
+    const previous = queues.get(key) ?? Promise.resolve();
+    const result = previous.catch(() => undefined).then(() => withPathLock(key, () =>
+      cliSessions.run(new Set([...(cliSessions.getStore() ?? []), key]), () => acquire(index + 1))));
+    queues.set(key, result);
+    try { return await result; } finally { if (queues.get(key) === result) queues.delete(key); }
+  };
+  return acquire(0);
+}
+
 export async function snapshotCliLock(lockPath: string): Promise<CliLockSnapshot> {
   checkedCliLockPath(lockPath);
   const parent = path.dirname(lockPath);
@@ -572,12 +601,7 @@ export async function publishCliLock(snapshot: CliLockSnapshot, content: string)
       throw cause;
     }
   };
-  // The path-keyed publication lock is shared by sibling installation roots
-  // and stays stable even when the snapshotted parent chain is still missing.
-  const key = `cli:${snapshot.path}`;
-  const previous = queues.get(key) ?? Promise.resolve();
-  const result = previous.catch(() => undefined).then(() => withPathLock(key, run)); queues.set(key, result);
-  try { await result; } finally { if (queues.get(key) === result) queues.delete(key); }
+  await withCliLocks([snapshot.path], run);
 }
 
 /** Git's canonical SHA-1 tree object, without writing a repository or index. */
@@ -701,7 +725,15 @@ export async function cleanupGitIndex(root: ApprovedSkillsRoot, name: string, id
 }
 
 interface JournalMove { from: string; to: string; fingerprint: string }
-interface Journal { version: 2; rootIdentity: string; phase: "intent" | "committed" | "rolled-back"; moves: JournalMove[]; rollbackCleanup: Array<{ path: string; fingerprint: string }>; commitCleanup: Array<{ path: string; fingerprint: string }> }
+interface Journal {
+  version: 2;
+  rootIdentity: string;
+  phase: "intent" | "committed" | "rolled-back";
+  moves: JournalMove[];
+  rollbackCleanup: Array<{ path: string; fingerprint: string }>;
+  commitCleanup: Array<{ path: string; fingerprint: string }>;
+  cliLocks?: CliLockPublication[];
+}
 function journalPath(root: ApprovedSkillsRoot, relative: string): string {
   checkedRelative(relative);
   const parts = relative.split("/");
@@ -721,9 +753,83 @@ async function expectedObject(file: string, fingerprint: string): Promise<boolea
   if (await fingerprintTree(file) !== fingerprint) throw stale("Recovery object changed; preserving all data");
   return true;
 }
+function checkedPublicationPath(root: ApprovedSkillsRoot, publication: CliLockPublication): string {
+  const snapshot = publication?.snapshot;
+  if (!snapshot || (snapshot.path !== globalCliLockPath()
+    && snapshot.path !== path.join(root.path, ".skills-manager", "skills", ".skill-lock.json"))
+    || typeof snapshot.identity !== "string" || typeof snapshot.parentIdentity !== "string") {
+    throw new Error("Unrecognized tracking publication; preserving state");
+  }
+  checkedCliLockPath(snapshot.path);
+  checkedCliLockContent(snapshot.content);
+  checkedCliLockContent(publication.content);
+  if (snapshot.identity === "missing" && snapshot.content !== "") throw new Error("Invalid missing CLI catalog snapshot");
+  return snapshot.path;
+}
+async function checkedJournalCliLock(root: ApprovedSkillsRoot, publication: CliLockPublication, moves: readonly JournalMove[], directories?: readonly string[]): Promise<void> {
+  if (checkedPublicationPath(root, publication) !== globalCliLockPath()) return;
+  const snapshot = publication.snapshot;
+  const before: unknown = snapshot.identity === "missing" ? { version: 3, skills: {} } : JSON.parse(snapshot.content);
+  const after: unknown = JSON.parse(publication.content);
+  if (!isRecord(before) || before.version !== 3 || !isRecord(before.skills)
+    || !isRecord(after) || after.version !== 3 || !isRecord(after.skills)) throw new Error("Invalid global CLI catalog transition");
+  const { skills: beforeSkills, ...beforeRest } = before, { skills: afterSkills, ...afterRest } = after;
+  if (snapshot.identity !== "missing" && !isDeepStrictEqual(beforeRest, afterRest)) throw new Error("Unrelated global tracking data changed");
+  const selected = new Set(moves.flatMap((move) => [move.from, move.to])
+    .filter((relative) => !relative.startsWith(".skills-manager/")).map((relative) => path.basename(relative)));
+  const changed = [...new Set([...Object.keys(beforeSkills), ...Object.keys(afterSkills)])]
+    .filter((name) => !isDeepStrictEqual(beforeSkills[name], afterSkills[name]));
+  if (!changed.length) throw new Error("Global tracking publication has no selected-key change");
+  for (const name of changed) {
+    checkedName(name);
+    if (!selected.has(name) && !await maybeStat(path.join(root.path, name))
+      && !await maybeStat(path.join(root.path, ".disabled_skills", name))) throw new Error("Global tracking key has no selected-root installation");
+    if (!directories || !(await globalCatalogUse(root, name, directories)).authorized) {
+      throw new Error("The selected root has no authority over this global CLI tracking key");
+    }
+  }
+}
+
+function sameCliSnapshot(left: CliLockSnapshot, right: CliLockSnapshot): boolean {
+  return left.path === right.path && left.identity === right.identity
+    && left.parentIdentity === right.parentIdentity && left.content === right.content;
+}
+function unchangedCliContent(observed: CliLockSnapshot, original: CliLockSnapshot): boolean {
+  return sameCliSnapshot(observed, original) || (original.identity !== "missing"
+    && observed.identity !== "missing" && observed.parentIdentity === original.parentIdentity && observed.content === original.content);
+}
+
+
+async function rollbackCliLocks(publications: readonly CliLockPublication[]): Promise<void> {
+  // Validate every destination before rolling back anything. An unrelated writer
+  // requires manual recovery rather than a guessed merge or lost catalog data.
+  const current = await Promise.all(publications.map(({ snapshot }) => snapshotCliLock(snapshot.path)));
+  for (let index = 0; index < publications.length; index++) {
+    const publication = publications[index]!, observed = current[index]!;
+    // A persisted claim of prior absence cannot authorize deleting a shared
+    // catalog, including opaque preferences that do not belong to this root.
+    if (publication.snapshot.path === globalCliLockPath() && publication.snapshot.identity === "missing" && observed.identity !== "missing") {
+      throw stale("Cannot prove prior absence of the shared CLI catalog; preserving recovery data");
+    }
+    if (!unchangedCliContent(observed, publication.snapshot) && (observed.content !== publication.content
+      || (publication.snapshot.identity !== "missing" && observed.parentIdentity !== publication.snapshot.parentIdentity))) {
+      throw stale("Tracking changed during an interrupted transaction; preserving recovery data");
+    }
+  }
+  for (let index = publications.length - 1; index >= 0; index--) {
+    const publication = publications[index]!, observed = current[index]!;
+    if (unchangedCliContent(observed, publication.snapshot)) continue;
+    if (publication.snapshot.identity !== "missing") await publishCliLock(observed, publication.snapshot.content);
+    else {
+      if (!sameCliSnapshot(await snapshotCliLock(observed.path), observed)) throw stale("Tracking changed during recovery");
+      await unlink(observed.path); await syncDirectory(path.dirname(observed.path));
+    }
+  }
+}
+
 async function recoverJournal(root: ApprovedSkillsRoot, target: string): Promise<string | undefined> {
   const journalFile = path.join(target, "journal");
-  let entry = await maybeStat(journalFile);
+  const entry = await maybeStat(journalFile);
   if (!entry) {
     for (const name of ["quarantine", "incoming", "oldmeta", "newmeta", "journal.next"]) {
       if (await maybeStat(path.join(target, name))) throw stale("Unjournaled recovery data needs manual review; preserving all data");
@@ -733,18 +839,30 @@ async function recoverJournal(root: ApprovedSkillsRoot, target: string): Promise
   owned(entry);
   let journal: Journal;
   try {
-    journal = JSON.parse((await fileBytes(journalFile, entry, cliLockLimit)).toString()) as Journal;
+    journal = JSON.parse((await fileBytes(journalFile, entry, journalLimit)).toString()) as Journal;
     if (journal.version !== 2 || journal.rootIdentity !== root.identity || !["intent", "committed", "rolled-back"].includes(journal.phase) ||
         !Array.isArray(journal.moves) || !Array.isArray(journal.rollbackCleanup) || !Array.isArray(journal.commitCleanup) || journal.moves.length > 4) throw new Error("invalid format");
     for (const move of journal.moves) { journalPath(root, move.from); journalPath(root, move.to); checkedFingerprint(move.fingerprint); }
     for (const item of [...journal.rollbackCleanup, ...journal.commitCleanup]) { journalPath(root, item.path); checkedFingerprint(item.fingerprint); }
+    if (journal.cliLocks !== undefined) {
+      if (!Array.isArray(journal.cliLocks) || journal.cliLocks.length > 2) throw new Error("invalid tracking publications");
+      for (const publication of journal.cliLocks) checkedPublicationPath(root, publication);
+      if (new Set(journal.cliLocks.map(({ snapshot }) => snapshot.path)).size !== journal.cliLocks.length) throw new Error("duplicate tracking publication");
+    }
   } catch { throw stale("Recovery journal is legacy, invalid, or ambiguous; preserving all data for manual review"); }
+  return withCliLocks([globalCliLockPath(), ...(journal.cliLocks ?? []).map(({ snapshot }) => snapshot.path)], async () => {
+  let journalEntry = entry;
+  try {
+    const directories = journal.cliLocks?.some(({ snapshot }) => snapshot.path === globalCliLockPath()) ? await globalSkillDirectories() : undefined;
+    for (const publication of journal.cliLocks ?? []) await checkedJournalCliLock(root, publication, journal.moves, directories);
+  } catch (cause) { throw stale(`Recovery tracking authorization changed; preserving all data: ${String(cause)}`); }
   const disabled = path.join(root.path, ".disabled_skills");
   if (await maybeStat(disabled)) await directory(disabled);
   const meta = path.join(target, "metadata");
   if (await maybeStat(meta)) owned(await directory(meta), true);
   if (await maybeStat(path.join(target, "journal.next"))) throw stale("Interrupted journal publication needs manual review; preserving all data");
   if (journal.phase === "intent") {
+    await rollbackCliLocks(journal.cliLocks ?? []);
     for (const move of [...journal.moves].reverse()) {
       const from = journalPath(root, move.from), to = journalPath(root, move.to);
       const source = await maybeStat(from), destination = await maybeStat(to);
@@ -756,7 +874,7 @@ async function recoverJournal(root: ApprovedSkillsRoot, target: string): Promise
     }
     journal.phase = "rolled-back";
     await saveJournal(target, journal);
-    entry = await lstat(journalFile, { bigint: true });
+    journalEntry = await lstat(journalFile, { bigint: true });
   } else if (journal.phase === "committed") {
     for (const move of journal.moves) {
       // A moved destination may subsequently have been consumed by another move.
@@ -770,20 +888,43 @@ async function recoverJournal(root: ApprovedSkillsRoot, target: string): Promise
     const file = journalPath(root, item.path);
     if (await expectedObject(file, item.fingerprint)) { await removeTree(file); await syncDirectory(path.dirname(file)); }
   }
-  await assertSnapshot(journalFile, entry); await unlink(journalFile); await syncDirectory(target);
+  await assertSnapshot(journalFile, journalEntry); await unlink(journalFile); await syncDirectory(target);
   return journal.phase === "committed" ? "Completed interrupted skill transaction." : "Rolled back interrupted skill transaction.";
+  });
 }
-async function runTransaction(root: ApprovedSkillsRoot, moves: JournalMove[], rollbackCleanup: Journal["rollbackCleanup"], commitCleanup: Journal["commitCleanup"]): Promise<void> {
+async function runTransaction(root: ApprovedSkillsRoot, moves: JournalMove[], rollbackCleanup: Journal["rollbackCleanup"], commitCleanup: Journal["commitCleanup"], cliLocks: CliLockPublication[] = []): Promise<void> {
   const target = statePath(root);
-  const journal: Journal = { version: 2, rootIdentity: root.identity, phase: "intent", moves, rollbackCleanup, commitCleanup };
-  await saveJournal(target, journal);
-  for (const move of moves) {
-    const from = journalPath(root, move.from), to = journalPath(root, move.to);
-    if (!await expectedObject(from, move.fingerprint)) throw stale("Transaction source disappeared; journal retained");
-    await exclusiveRename(from, to);
+  try {
+    await withCliLocks([globalCliLockPath(), ...cliLocks.map(({ snapshot }) => snapshot.path)], async () => {
+      const directories = cliLocks.some(({ snapshot }) => snapshot.path === globalCliLockPath()) ? await globalSkillDirectories() : undefined;
+      for (const publication of cliLocks) {
+        await checkedJournalCliLock(root, publication, moves, directories);
+        if (!sameCliSnapshot(await snapshotCliLock(publication.snapshot.path), publication.snapshot)) throw stale("Tracking changed before the skill transaction");
+      }
+      const journal: Journal = { version: 2, rootIdentity: root.identity, phase: "intent", moves, rollbackCleanup, commitCleanup, ...(cliLocks.length ? { cliLocks } : {}) };
+      if (Buffer.byteLength(JSON.stringify(journal)) > journalLimit) throw error("EFBIG", "Skill tracking journal exceeds the supported size");
+      await saveJournal(target, journal);
+      for (const move of moves) {
+        const from = journalPath(root, move.from), to = journalPath(root, move.to);
+        if (!await expectedObject(from, move.fingerprint)) throw stale("Transaction source disappeared; journal retained");
+        await exclusiveRename(from, to);
+      }
+      for (const publication of cliLocks) await publishCliLock(publication.snapshot, publication.content);
+      journal.phase = "committed"; await saveJournal(target, journal);
+      await recoverJournal(root, target);
+    });
+  } catch (cause) {
+    try {
+      if (await maybeStat(path.join(target, "journal"))) await recoverJournal(root, target);
+      else for (const item of rollbackCleanup) {
+        const file = journalPath(root, item.path);
+        if (!await maybeStat(file)) continue;
+        if (!await expectedObject(file, item.fingerprint)) throw stale("Unjournaled staging changed; preserving it");
+        await removeTree(file); await syncDirectory(path.dirname(file));
+      }
+    } catch (recovery) { throw new Error(`${String(cause)} Recovery data retained: ${String(recovery)}`); }
+    throw cause;
   }
-  journal.phase = "committed"; await saveJournal(target, journal);
-  await recoverJournal(root, target);
 }
 async function reviewedMutation(root: ApprovedSkillsRoot, name: string, file: string, expectedVersion: string): Promise<void> {
   checkedFingerprint(expectedVersion);
@@ -797,6 +938,7 @@ async function reviewedMutation(root: ApprovedSkillsRoot, name: string, file: st
   checkedName(name);
 }
 async function metadataMoves(root: ApprovedSkillsRoot, name: string, metadata?: string): Promise<{ moves: JournalMove[]; rollback: Journal["rollbackCleanup"]; commit: Journal["commitCleanup"] }> {
+  if (metadata !== undefined && Buffer.byteLength(metadata) > cliLockLimit) throw error("EFBIG", "Skill tracking metadata exceeds the supported size");
   const target = statePath(root), meta = path.join(target, "metadata");
   if (await maybeStat(meta)) owned(await directory(meta), true);
   else if (metadata !== undefined) { await mkdir(meta, { mode: 0o700 }); await chmod(meta, 0o700); await syncDirectory(target); }
@@ -814,7 +956,7 @@ async function metadataMoves(root: ApprovedSkillsRoot, name: string, metadata?: 
   }
   return { moves, rollback, commit };
 }
-export async function moveReviewedSkill(root: ApprovedSkillsRoot, name: string, expectedVersion: string, direction: "disable" | "enable"): Promise<void> {
+export async function moveReviewedSkill(root: ApprovedSkillsRoot, name: string, expectedVersion: string, direction: "disable" | "enable", tracking: SkillTrackingTransition = {}): Promise<void> {
   checkedName(name); checkedFingerprint(expectedVersion);
   if (direction !== "disable" && direction !== "enable") throw new Error("Invalid skill move direction");
   await mutation(root, async () => {
@@ -824,17 +966,18 @@ export async function moveReviewedSkill(root: ApprovedSkillsRoot, name: string, 
     await reviewedMutation(root, name, from, expectedVersion);
     if (await maybeStat(to)) throw error("EEXIST", "Skill destination already exists");
     if (direction === "disable" && !await maybeStat(path.dirname(to))) { await mkdir(path.dirname(to), { mode: 0o700 }); await syncDirectory(root.path); }
-    await runTransaction(root, [{ from: path.relative(root.path, from), to: path.relative(root.path, to), fingerprint: expectedVersion }], [], []);
+    const meta = tracking.metadata === undefined ? { moves: [], rollback: [], commit: [] } : await metadataMoves(root, name, tracking.metadata ?? undefined);
+    await runTransaction(root, [{ from: path.relative(root.path, from), to: path.relative(root.path, to), fingerprint: expectedVersion }, ...meta.moves], meta.rollback, meta.commit, tracking.locks);
   });
 }
-export async function deleteReviewedSkill(root: ApprovedSkillsRoot, name: string, expectedPath: string, expectedVersion: string): Promise<void> {
+export async function deleteReviewedSkill(root: ApprovedSkillsRoot, name: string, expectedPath: string, expectedVersion: string, tracking: SkillTrackingTransition = {}): Promise<void> {
   checkedName(name); checkedFingerprint(expectedVersion);
   const location = reviewedLocation(root.path, name, expectedPath);
   await mutation(root, async () => {
     const locations = await skillLocations(root, name), file = locations[location];
     await reviewedMutation(root, name, file, expectedVersion);
     const meta = await metadataMoves(root, name);
-    await runTransaction(root, [{ from: path.relative(root.path, file), to: ".skills-manager/quarantine", fingerprint: expectedVersion }, ...meta.moves], meta.rollback, [{ path: ".skills-manager/quarantine", fingerprint: expectedVersion }, ...meta.commit]);
+    await runTransaction(root, [{ from: path.relative(root.path, file), to: ".skills-manager/quarantine", fingerprint: expectedVersion }, ...meta.moves], meta.rollback, [{ path: ".skills-manager/quarantine", fingerprint: expectedVersion }, ...meta.commit], tracking.locks);
   });
 }
 export interface ImportOptions {
@@ -843,6 +986,7 @@ export interface ImportOptions {
   expectedStagedVersion: string;
   replace: boolean;
   metadata?: string;
+  cliLocks?: CliLockPublication[];
 }
 async function copyStaged(source: string, destination: string): Promise<void> {
   const entry = await lstat(source, { bigint: true });
@@ -881,6 +1025,6 @@ export async function importSkill(root: ApprovedSkillsRoot, name: string, staged
     const cleanup = [...meta.commit];
     if (options.replace) { moves.push({ from: path.relative(root.path, destination), to: ".skills-manager/quarantine", fingerprint: options.expectedVersion! }); cleanup.unshift({ path: ".skills-manager/quarantine", fingerprint: options.expectedVersion! }); }
     moves.push({ from: ".skills-manager/incoming", to: path.relative(root.path, destination), fingerprint }, ...meta.moves);
-    await runTransaction(root, moves, [{ path: ".skills-manager/incoming", fingerprint }, ...meta.rollback], cleanup);
+    await runTransaction(root, moves, [{ path: ".skills-manager/incoming", fingerprint }, ...meta.rollback], cleanup, options.cliLocks);
   });
 }

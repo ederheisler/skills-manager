@@ -407,6 +407,41 @@ async function browseInTerminal(skillsDir, {
       assert.match(screen, /Skills\s+1\s+shown/);
       assert.ok(screen.includes('visible-fixture') && !screen.includes('hidden-fixture'),
         'Cycling back to enabled must show only the enabled fixture');
+      step = 43;
+      stageStart = transcript.length;
+      child.stdin.write(' ');
+    } else if ((step === 43 || step === 45)
+      && screen.includes(step === 43 ? 'Disable skill' : 'Remove skill')
+      && (step === 43 ? /y\s+disable/ : /y\s+remove/).test(screen)) {
+      const title = step === 43 ? 'Disable skill' : 'Remove skill';
+      const lines = screen.split('\n');
+      const titleRow = lines.findIndex((line) => line.includes(`┌─${title}`));
+      assert.notEqual(titleRow, -1, `${title} review must have a rendered dialog border`);
+      const left = lines[titleRow].indexOf(`┌─${title}`);
+      const right = lines[titleRow].indexOf('┐', left);
+      assert.ok(right > left, `${title} review must have a right border`);
+      const review = lines.slice(titleRow + 1)
+        .filter((line) => line[left] === '│' && line[right] === '│')
+        .map((line) => line.slice(left + 1, right)).join('').replace(/\s/g, '');
+      assert.ok(review.includes(path.join(skillsDir, 'visible-fixture').replace(/\s/g, '')),
+        `${title} review must identify the complete selected skill path`);
+      if (step === 43) {
+        assert.ok(review.includes(path.join(skillsDir, '.disabled_skills', 'visible-fixture').replace(/\s/g, '')),
+          'Disable review must identify the complete destination path');
+        assert.ok(review.includes("Synchronizes this skill's CLI tracking. Other active agent copies keep their shared record.".replace(/\s/g, '')),
+          'Disable review must disclose selected-skill tracking synchronization and shared active-copy preservation');
+      } else {
+        assert.ok(review.includes("Clears this skill's CLI record after its last active agent copy disappears.".replace(/\s/g, '')),
+          'Remove review must disclose when the shared CLI record is cleared');
+      }
+      step += 1;
+      stageStart = transcript.length;
+      child.stdin.write('\x1b');
+    } else if (step === 44 && browse && !screen.includes('Disable skill')) {
+      step = 45;
+      stageStart = transcript.length;
+      child.stdin.write('d');
+    } else if (step === 46 && browse && !screen.includes('Remove skill')) {
       step = 3;
       stageStart = transcript.length;
       child.stdin.write('?');
