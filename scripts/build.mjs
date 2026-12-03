@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { lstat, mkdir } from 'node:fs/promises';
+import { lstat, mkdir, realpath } from 'node:fs/promises';
 import path from 'node:path';
 import { captureBuildIdentity, root, unknownBuildIdentity, writeBuildIdentity } from './build-identity.mjs';
 import { nodeRuntimeError } from '../src/nodeRuntime.js';
@@ -7,6 +7,17 @@ import { nodeRuntimeError } from '../src/nodeRuntime.js';
 const unsupportedNode = nodeRuntimeError(process.versions.node);
 if (unsupportedNode !== undefined) {
   console.error(`skills-manager: ${unsupportedNode}`);
+  process.exit(1);
+}
+
+// Pacote passes its lexical packing root to prepare. A symlinked cache makes
+// Arborist treat that root as a Link; npm-packlist then drops bundled deps.
+const packingRoot = process.env.npm_package_resolved;
+if (packingRoot && path.isAbsolute(packingRoot) && path.resolve(packingRoot) !== root &&
+    await realpath(packingRoot) === root) {
+  console.error('skills-manager: npm cannot safely bundle the skills backend from a symlinked package path. ' +
+    'Retry the original npm/npx command with a canonical npm cache path: ' +
+    'npm_config_cache="$(realpath "$(npm config get cache)")" <original command>');
   process.exit(1);
 }
 
