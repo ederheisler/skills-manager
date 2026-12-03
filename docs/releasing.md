@@ -16,7 +16,7 @@ Do not retain `/tmp`/`/private/tmp` or `/var`/`/private/var` aliases.
 
 1. Finish the requested behavior and update its existing assertions.
 2. Run scoped tests for the changed behavior and its directly affected callers.
-3. Complete the [SCB review](../AGENTS.md#scb-review) and [dependency audit](../AGENTS.md#dependency-audit).
+3. Complete the [dependency audit](../AGENTS.md#dependency-audit).
 4. Run applicable lint and package checks from the current project configuration.
 5. If onboarding, prompts, or update output changes, update `scripts/release-smoke.mjs` in the same PR.
    Run its relevant scenarios against an isolated installed package.

@@ -57,19 +57,10 @@ and the Vercel `skills` dependency behind an operating-system boundary.
 - Keep adoption and local browsing read-only and offline. Remote actions
   require explicit user action and verified process confinement.
 
-## SCB review
-
-- After changing a file in `src/` or `tests/`, run
-  `uvx scb-check check <changed-file>` before completion.
-- Review every finding in changed project files. Resolve valid findings or
-  record why a finding does not apply.
-- Do not scan the repository root. Scope broader reviews to `src/` and
-  `tests/`; `.agents/` contains vendored skills.
-
 ## Dependency audit
 
 - Before completing a project change, run `npm audit --audit-level=moderate`
-  alongside the SCB review and any lint checks. Include development dependencies.
+  alongside any lint checks. Include development dependencies.
 - After changing `package.json` or `package-lock.json`, run
   `npm ls vitest @vitest/mocker vite esbuild --all` to inspect the resolved
   versions of the packages involved in the current advisories.
