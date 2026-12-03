@@ -244,6 +244,7 @@ async function collectionInTerminal() {
 async function browseInTerminal(skillsDir, {
   saved = false, refresh = false, onboarding = false, initializeGit = false, explicit = !saved && !onboarding,
   startingCli = cli, updateMode = 'install', expectedNotice, expectedCheckName, expectedCheckReason, updateSkill = false,
+  checkStateFilter = false,
 } = {}) {
   const relay = fileURLToPath(new URL('./release-smoke-pty.py', import.meta.url));
   if (refresh) await writeFile(launchTrace, '');
@@ -251,6 +252,7 @@ async function browseInTerminal(skillsDir, {
   let stderr = '';
   let step = onboarding ? -5 : 0;
   let stageStart = 0;
+  let stateFrameTimer;
   let failure;
   let refreshedCli;
   const beforeInitialization = initializeGit ? await snapshot(skillsDir) : undefined;
@@ -275,6 +277,16 @@ async function browseInTerminal(skillsDir, {
     if (transcript.length > 4 * 1024 * 1024) {
       failure = new Error('Terminal output exceeded the smoke limit');
       child.kill('SIGTERM');
+      return;
+    }
+    // PTY chunks can end halfway through a redraw. Capture state evidence only
+    // after output settles, without changing the app or its terminal surface.
+    if (checkStateFilter && (step === 0 || (step >= 40 && step <= 42)) && chunk) {
+      clearTimeout(stateFrameTimer);
+      stateFrameTimer = setTimeout(() => {
+        try { processOutput(''); }
+        catch (error) { failure = error; child.kill('SIGTERM'); }
+      }, 50);
       return;
     }
     const text = stripVTControlCharacters(transcript.slice(stageStart));
@@ -342,9 +354,42 @@ async function browseInTerminal(skillsDir, {
       assert.ok(!screen.includes('Skills directory path') && !screen.includes('Choose another directory'),
         'Browsing must replace the onboarding screen');
       assert.ok(screen.includes(skillsDir), 'Browsing must show the selected directory');
-      step = initializeGit ? 30 : updateSkill ? 20 : 3;
+      if (checkStateFilter) {
+        assert.match(header, /enabled:\s*enabled/i, 'Browsing must initially filter to enabled skills');
+        assert.ok(screen.includes('visible-fixture'), 'The enabled fixture must be visible initially');
+        assert.ok(!screen.includes('hidden-fixture'), 'The disabled fixture must be hidden initially');
+        console.log(`PTY enabled initial:\n${screen}`);
+        step = 40;
+        stageStart = transcript.length;
+        child.stdin.write('e');
+      } else {
+        step = initializeGit ? 30 : updateSkill ? 20 : 3;
+        stageStart = transcript.length;
+        child.stdin.write(initializeGit ? 'g' : updateSkill ? 'u' : '?');
+      }
+    } else if (step === 40 && browse && /enabled:\s*disabled/i.test(screen)) {
+      assert.match(screen, /Skills\s+1\s+shown/);
+      assert.ok(screen.includes('hidden-fixture'), 'Cycling to disabled must reveal the disabled fixture');
+      assert.ok(!screen.includes('visible-fixture'), 'Cycling to disabled must hide the enabled fixture');
+      console.log(`PTY disabled:\n${screen}`);
+      step = 41;
       stageStart = transcript.length;
-      child.stdin.write(initializeGit ? 'g' : updateSkill ? 'u' : '?');
+      child.stdin.write('e');
+    } else if (step === 41 && browse && /enabled:\s*all/i.test(screen)) {
+      assert.match(screen, /Skills\s+2\s+shown/);
+      assert.ok(screen.includes('visible-fixture') && screen.includes('hidden-fixture'),
+        'Cycling to all must show both fixtures');
+      console.log(`PTY all:\n${screen}`);
+      step = 42;
+      stageStart = transcript.length;
+      child.stdin.write('e');
+    } else if (step === 42 && browse && /enabled:\s*enabled/i.test(screen)) {
+      assert.match(screen, /Skills\s+1\s+shown/);
+      assert.ok(screen.includes('visible-fixture') && !screen.includes('hidden-fixture'),
+        'Cycling back to enabled must show only the enabled fixture');
+      step = 3;
+      stageStart = transcript.length;
+      child.stdin.write('?');
     } else if (step === 20 && /\b0\s+updated\b/i.test(screen) && /\b1\s+failed\b/i.test(screen)) {
       const lines = screen.split('\n');
       const controlsRow = lines.findIndex((line) => line.includes('x app updates'));
@@ -495,6 +540,7 @@ async function browseInTerminal(skillsDir, {
   });
   const result = await new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
   await pending;
+  clearTimeout(stateFrameTimer);
   const finalBuffer = terminal.buffer.active;
   const finalScreen = Array.from({ length: terminal.rows }, (_, row) =>
     finalBuffer.getLine(finalBuffer.viewportY + row)?.translateToString(true) ?? '').join('\n');
@@ -610,13 +656,15 @@ async function run() {
 
   // Adoption is read-only apart from the separate, isolated startup configuration.
   const browseRoot = path.join(work, 'browse');
-  const browseText = '---\nname: browse\ndescription: Existing skill\n---\n\n# Existing\n';
-  await put(path.join(browseRoot, 'browse', 'SKILL.md'), browseText);
+  const browseText = '---\nname: visible-fixture\ndescription: Existing skill\n---\n\n# Existing\n';
+  await put(path.join(browseRoot, 'visible-fixture', 'SKILL.md'), browseText);
+  await put(path.join(browseRoot, '.disabled_skills', 'hidden-fixture', 'SKILL.md'),
+    '---\nname: hidden-fixture\ndescription: Disabled skill fixture\n---\n\n# Hidden\n');
   const browseBefore = await snapshot(browseRoot);
   const configDirectory = path.join(work, 'config');
   const configFile = path.join(configDirectory, 'skills-manager', 'config.json');
   await missing(configFile);
-  await browseInTerminal(browseRoot, { onboarding: true });
+  await browseInTerminal(browseRoot, { onboarding: true, checkStateFilter: true });
   const configBytes = await readFile(configFile);
   const canonicalBrowseRoot = await realpath(browseRoot);
   const configRelative = path.relative(canonicalBrowseRoot, await realpath(configFile));

@@ -73,6 +73,9 @@ describe("source scope", () => {
     expect(filterSkills(all, "shared", "local", "disabled")).toEqual([local, unknown]);
     expect(filterSkills(all, "shared", "source", "disabled")).toEqual([remote]);
     expect(filterSkills(all, "unknown", "local", "disabled")).toEqual([unknown]);
+    expect(filterSkills(all, "shared", "local", "enabled")).toEqual([enabled]);
+    expect(filterSkills(all, "remote", "source", "enabled")).toEqual([]);
+    expect(filterSkills(all, "shared", "source", "all")).toEqual([remote]);
   });
 });
 
@@ -82,5 +85,6 @@ describe("enabled state", () => {
   it("filters enabled and disabled skills separately", () => {
     expect(filterSkills(skills, "", "all", "enabled")).toEqual([skills[0]]);
     expect(filterSkills(skills, "", "all", "disabled")).toEqual([skills[1]]);
+    expect(filterSkills(skills, "", "all", "all")).toEqual(skills);
   });
 });

@@ -340,7 +340,7 @@ export class SkillsManagerTui {
   #headerShortcutText: TextRenderable | null = null;
   #input = "";
   #scope: SkillScope = "all";
-  #state: SkillState = "all";
+  #state: SkillState = "enabled";
   #status = "Loading skills...";
   #git: GitDiscovery | null = null;
   #gitStatus = "";
