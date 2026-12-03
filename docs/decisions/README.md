@@ -16,6 +16,7 @@ These records explain accepted decisions and their reasons. For current behavior
 - [Background skill update checks](2026-11-03-open-source-portability.md#background-skill-update-checks).
 - [Existing repository choice](2026-11-03-open-source-portability.md#existing-repository-choice).
 - [Browse category labels](2026-11-03-open-source-portability.md#browse-category-labels).
+- [Browse state filter default](2026-11-03-open-source-portability.md#browse-state-filter-default).
 - [Automated releases](2026-11-03-open-source-portability.md#automated-releases).
 - [Main branch protection](2026-11-03-open-source-portability.md#main-branch-protection).
 - [Application update planning](2026-11-03-open-source-portability.md#application-update-planning).
@@ -26,3 +27,4 @@ These records explain accepted decisions and their reasons. For current behavior
 - [In-app onboarding and Git entry](2026-11-03-open-source-portability.md#in-app-onboarding-and-git-entry).
 - [In-process local safeguards](2026-11-03-open-source-portability.md#in-process-local-safeguards).
 - [Multiple skills folders](2026-11-03-open-source-portability.md#multiple-skills-folders).
+- [Reconciling unpublished work](2026-11-03-open-source-portability.md#reconciling-unpublished-work).

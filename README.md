@@ -127,7 +127,9 @@ Press `u` to update the selected skill or `p` to update tracked skills in the vi
 
 Press `?` for help in the current view. In browse mode, `x` opens Application updates and appears immediately before `?`. Git controls and repository status appear in Git view, not the browse footer. Shortcuts use Option on macOS and Alt on Linux.
 
-The browse filter offers All, From a repo, and Local. Local includes skills without a recorded remote association. It does not mean that you authored them.
+The browse source filter offers All, From a repo, and Local. Local includes skills without a recorded remote association. It does not mean that you authored them.
+
+The separate state filter starts at Enabled. Press `e` to cycle through Disabled, All, and back to Enabled. Source All includes every source category, but still respects the state filter, search, and folder visibility.
 
 In the skill list, ◉ means enabled, ○ means disabled, and ! means missing. ⎇ marks a repository source. No source marker means local. No special font is required. Up and Down keep the selected skill visible and stop at the ends of the list.
 

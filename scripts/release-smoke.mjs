@@ -154,6 +154,12 @@ function startupPrompts(text) {
   }).sort((a, b) => a.index - b.index).map(({ prompt }) => prompt);
 }
 
+function terminalColumns(...footers) {
+  // Full-path inspection needs room for complete expected footer content plus
+  // a gutter, not a fixed-width layout. UTF-8 bytes bound terminal cells.
+  return Math.max(140, ...footers.map((footer) => Buffer.byteLength(footer, 'utf8') + 2));
+}
+
 async function collectionInTerminal() {
   const universal = path.join(home, '.agents', 'skills');
   const claude = path.join(home, '.claude', 'skills');
@@ -163,10 +169,18 @@ async function collectionInTerminal() {
   const before = await Promise.all([snapshot(universal), snapshot(claude)]);
   const configFile = path.join(work, 'config', 'skills-manager', 'config.json');
   await rm(configFile);
+  const columns = terminalColumns(
+    ...[universal, claude].flatMap((directory) => ['Universal', 'Claude Code'].map((label) =>
+      `Directory: "${directory}" · Install to: ${label}`)),
+    `Git: leaf · root "${claude}"`,
+  );
   for (const onboarding of [true, false]) {
-    const terminal = new xterm.Terminal({ cols: 140, rows: 40, allowProposedApi: true });
+    const terminal = new xterm.Terminal({ cols: columns, rows: 40, allowProposedApi: true });
     const relay = fileURLToPath(new URL('./release-smoke-pty.py', import.meta.url));
-    const child = spawn('python3', [relay, ...(uiOnly ? [process.execPath, cli] : [cli])], { cwd: work, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    const child = spawn('python3', [
+      relay, '/bin/sh', '-c', 'stty cols "$1" && shift && exec "$@"', 'skills-release-smoke', String(columns),
+      ...(uiOnly ? [process.execPath, cli] : [cli]),
+    ], { cwd: work, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
     let step = onboarding ? 0 : 13;
     let transcript = '';
     let lastScreen = '';
@@ -217,7 +231,7 @@ async function collectionInTerminal() {
         else if (step === 12 && screen.includes('Skills folders') && screen.includes('Universal [hidden] [default install]')) send('s');
         else if (step === 13 && browse && screen.includes('directories: 1/2') && screen.includes('Claude PTY body')
           && screen.includes('Install to: Uni')) {
-          // Long root paths can clip the label at 140 columns. The saved canonical default is checked below.
+          // The saved canonical default is checked below.
           if (!onboarding) assert.deepEqual(startupPrompts(stripVTControlCharacters(transcript)), [],
             'Saved collection and hidden default must be reused without onboarding');
           console.log(`Collection PTY ${onboarding ? 'settings' : 'reused'} frame: ${screen.split('\n')[0]}`);
@@ -244,6 +258,7 @@ async function collectionInTerminal() {
 async function browseInTerminal(skillsDir, {
   saved = false, refresh = false, onboarding = false, initializeGit = false, explicit = !saved && !onboarding,
   startingCli = cli, updateMode = 'install', expectedNotice, expectedCheckName, expectedCheckReason, updateSkill = false,
+  checkStateFilter = false,
 } = {}) {
   const relay = fileURLToPath(new URL('./release-smoke-pty.py', import.meta.url));
   if (refresh) await writeFile(launchTrace, '');
@@ -251,12 +266,17 @@ async function browseInTerminal(skillsDir, {
   let stderr = '';
   let step = onboarding ? -5 : 0;
   let stageStart = 0;
+  let stateFrameTimer;
   let failure;
   let refreshedCli;
   const beforeInitialization = initializeGit ? await snapshot(skillsDir) : undefined;
-  const terminal = new xterm.Terminal({ cols: 140, rows: 40, allowProposedApi: true });
+  const columns = terminalColumns(`Directory: "${skillsDir}"`);
+  const terminal = new xterm.Terminal({ cols: columns, rows: 40, allowProposedApi: true });
   let pending = Promise.resolve();
-  const child = spawn('python3', [relay, ...(uiOnly ? [process.execPath, startingCli] : [startingCli]), ...(explicit ? ['--skills-dir', skillsDir] : [])], {
+  const child = spawn('python3', [
+    relay, '/bin/sh', '-c', 'stty cols "$1" && shift && exec "$@"', 'skills-release-smoke', String(columns),
+    ...(uiOnly ? [process.execPath, startingCli] : [startingCli]), ...(explicit ? ['--skills-dir', skillsDir] : []),
+  ], {
     cwd: work, env: process.env, stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -277,10 +297,22 @@ async function browseInTerminal(skillsDir, {
       child.kill('SIGTERM');
       return;
     }
+    // PTY chunks can end halfway through a redraw. Capture state evidence only
+    // after output settles, without changing the app or its terminal surface.
+    if (checkStateFilter && (step === 0 || (step >= 40 && step <= 42)) && chunk) {
+      clearTimeout(stateFrameTimer);
+      stateFrameTimer = setTimeout(() => {
+        try { processOutput(''); }
+        catch (error) { failure = error; child.kill('SIGTERM'); }
+      }, 50);
+      return;
+    }
     const text = stripVTControlCharacters(transcript.slice(stageStart));
     const buffer = terminal.buffer.active;
     const screen = Array.from({ length: terminal.rows }, (_, row) =>
       buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? '').join('\n');
+    const directoryVisible = screen.includes(skillsDir)
+      || screen.split('\n').map((row) => row.trimEnd()).join('').includes(skillsDir);
     const browse = screen.includes('x app updates') && !screen.includes('Keyboard help')
       && !screen.includes('Application updates');
     const updatesReady = screen.includes('Application updates')
@@ -306,7 +338,7 @@ async function browseInTerminal(skillsDir, {
       step = -1;
       stageStart = transcript.length;
       child.stdin.write(`${skillsDir}\r`);
-    } else if (step === -1 && screen.includes('Skills folders') && screen.includes('Save folders') && screen.includes(skillsDir)) {
+    } else if (step === -1 && screen.includes('Skills folders') && screen.includes('Save folders') && directoryVisible) {
       step = 0;
       stageStart = transcript.length;
       child.stdin.write('s');
@@ -316,7 +348,7 @@ async function browseInTerminal(skillsDir, {
     if (step === 0 && !onboarding) {
       assert.deepEqual(startupPrompts(text), [], 'Unexpected startup prompt before browsing');
     }
-    if (step === 0 && /Skills\s+1\s+shown/.test(screen) && browse && screen.includes(skillsDir)
+    if (step === 0 && /Skills\s+1\s+shown/.test(screen) && browse && directoryVisible
       && (!expectedNotice || screen.includes(expectedNotice))) {
       const lines = screen.split('\n');
       const header = lines.find((line) => /Skills\s+1\s+shown/.test(line));
@@ -341,10 +373,43 @@ async function browseInTerminal(skillsDir, {
       if (!onboarding) assert.deepEqual(startupPrompts(text), [], 'Unexpected startup prompt before browsing');
       assert.ok(!screen.includes('Skills directory path') && !screen.includes('Choose another directory'),
         'Browsing must replace the onboarding screen');
-      assert.ok(screen.includes(skillsDir), 'Browsing must show the selected directory');
-      step = initializeGit ? 30 : updateSkill ? 20 : 3;
+      assert.ok(directoryVisible, 'Browsing must show the selected directory');
+      if (checkStateFilter) {
+        assert.match(header, /enabled:\s*enabled/i, 'Browsing must initially filter to enabled skills');
+        assert.ok(screen.includes('visible-fixture'), 'The enabled fixture must be visible initially');
+        assert.ok(!screen.includes('hidden-fixture'), 'The disabled fixture must be hidden initially');
+        console.log(`PTY enabled initial:\n${screen}`);
+        step = 40;
+        stageStart = transcript.length;
+        child.stdin.write('e');
+      } else {
+        step = initializeGit ? 30 : updateSkill ? 20 : 3;
+        stageStart = transcript.length;
+        child.stdin.write(initializeGit ? 'g' : updateSkill ? 'u' : '?');
+      }
+    } else if (step === 40 && browse && /enabled:\s*disabled/i.test(screen)) {
+      assert.match(screen, /Skills\s+1\s+shown/);
+      assert.ok(screen.includes('hidden-fixture'), 'Cycling to disabled must reveal the disabled fixture');
+      assert.ok(!screen.includes('visible-fixture'), 'Cycling to disabled must hide the enabled fixture');
+      console.log(`PTY disabled:\n${screen}`);
+      step = 41;
       stageStart = transcript.length;
-      child.stdin.write(initializeGit ? 'g' : updateSkill ? 'u' : '?');
+      child.stdin.write('e');
+    } else if (step === 41 && browse && /enabled:\s*all/i.test(screen)) {
+      assert.match(screen, /Skills\s+2\s+shown/);
+      assert.ok(screen.includes('visible-fixture') && screen.includes('hidden-fixture'),
+        'Cycling to all must show both fixtures');
+      console.log(`PTY all:\n${screen}`);
+      step = 42;
+      stageStart = transcript.length;
+      child.stdin.write('e');
+    } else if (step === 42 && browse && /enabled:\s*enabled/i.test(screen)) {
+      assert.match(screen, /Skills\s+1\s+shown/);
+      assert.ok(screen.includes('visible-fixture') && !screen.includes('hidden-fixture'),
+        'Cycling back to enabled must show only the enabled fixture');
+      step = 3;
+      stageStart = transcript.length;
+      child.stdin.write('?');
     } else if (step === 20 && /\b0\s+updated\b/i.test(screen) && /\b1\s+failed\b/i.test(screen)) {
       const lines = screen.split('\n');
       const controlsRow = lines.findIndex((line) => line.includes('x app updates'));
@@ -495,6 +560,7 @@ async function browseInTerminal(skillsDir, {
   });
   const result = await new Promise((resolve) => child.once('close', (code, signal) => resolve({ code, signal })));
   await pending;
+  clearTimeout(stateFrameTimer);
   const finalBuffer = terminal.buffer.active;
   const finalScreen = Array.from({ length: terminal.rows }, (_, row) =>
     finalBuffer.getLine(finalBuffer.viewportY + row)?.translateToString(true) ?? '').join('\n');
@@ -610,13 +676,15 @@ async function run() {
 
   // Adoption is read-only apart from the separate, isolated startup configuration.
   const browseRoot = path.join(work, 'browse');
-  const browseText = '---\nname: browse\ndescription: Existing skill\n---\n\n# Existing\n';
-  await put(path.join(browseRoot, 'browse', 'SKILL.md'), browseText);
+  const browseText = '---\nname: visible-fixture\ndescription: Existing skill\n---\n\n# Existing\n';
+  await put(path.join(browseRoot, 'visible-fixture', 'SKILL.md'), browseText);
+  await put(path.join(browseRoot, '.disabled_skills', 'hidden-fixture', 'SKILL.md'),
+    '---\nname: hidden-fixture\ndescription: Disabled skill fixture\n---\n\n# Hidden\n');
   const browseBefore = await snapshot(browseRoot);
   const configDirectory = path.join(work, 'config');
   const configFile = path.join(configDirectory, 'skills-manager', 'config.json');
   await missing(configFile);
-  await browseInTerminal(browseRoot, { onboarding: true });
+  await browseInTerminal(browseRoot, { onboarding: true, checkStateFilter: true });
   const configBytes = await readFile(configFile);
   const canonicalBrowseRoot = await realpath(browseRoot);
   const configRelative = path.relative(canonicalBrowseRoot, await realpath(configFile));

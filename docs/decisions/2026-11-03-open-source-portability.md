@@ -157,6 +157,12 @@ Date: 2026-11-05
 
 The user reported confusion about unknown, local, and source labels. In response, the app uses All, From a repo, and Local for browse categories. Local groups skills without a recorded remote association, including internally unknown and local origins. It does not assert authorship. Authorship remains separate and can be unknown. This presentation does not change provenance, scanning, or permission rules.
 
+## Browse state filter default
+
+Date: 2026-11-12
+
+The user chose Enabled rather than All as the initial browse state filter. No separate rationale was stated. Disabled and All remain available through the state filter.
+
 ## Automated releases
 
 Date: 2026-11-04
@@ -268,4 +274,12 @@ This supersedes the single-folder selection and removed-directory-switch choices
 The Vercel skills CLI remains the backend. Configuring another folder does not authorize writes through a skill link. Root identity, stale-preview checks, per-folder locks, and separate action approvals remain required.
 
 The user explicitly required no layout changes. Keep the existing pane geometry, headers, footer spacing, and control order. Show folder context by appending text, and use the existing dialog patterns for configuration and install destinations. This feature does not authorize a UI redesign.
+
+## Reconciling unpublished work
+
+Date: 2026-12-03
+
+The user chose the current published release as the source of truth when completing older, unpublished work. At this decision, that release is v0.3.1.
+
+Reconcile the intended behavior with the released implementation. Do not blindly restore older files or undo newer behavior. The user requires this to avoid regressions and preserve existing changes.
 

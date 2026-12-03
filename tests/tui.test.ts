@@ -6,7 +6,7 @@ import path from "node:path";
 import { setImmediate as nextTurn, setTimeout as delay } from "node:timers/promises";
 import { promisify } from "node:util";
 import { RGBA, TreeSitterClient, type ClipboardService } from "@opentui/core";
-import { createTestRenderer as createOpenTuiTestRenderer, MouseButtons } from "@opentui/core/testing";
+import { createTestRenderer as createOpenTuiTestRenderer, MouseButtons, type TestRendererSetup } from "@opentui/core/testing";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { approveSkillsRoot, assertApprovedSkillsRoot, fingerprintContents } from "../src/actions/boundary.js";
 import * as skillUpdateChecks from "../src/actions/checkUpdates.js";
@@ -91,6 +91,13 @@ async function fixture(directoryName = "chosen-skills"): Promise<{ home: string;
   await writeFile(path.join(skillsDir, "alpha", "notes.txt"), "Notes from the selected file.\n");
   await writeFile(path.join(skillsDir, ".disabled_skills", "beta", "SKILL.md"), "---\nname: beta\n---\n\n# Beta body\n");
   return { home, skillsDir };
+}
+
+async function showAllStates(setup: Pick<TestRendererSetup, "mockInput" | "captureCharFrame"> & { waitFor(predicate: () => boolean): Promise<void> }) {
+  await setup.mockInput.typeText("e");
+  await setup.waitFor(() => setup.captureCharFrame().includes("enabled: disabled"));
+  await setup.mockInput.typeText("e");
+  await setup.waitFor(() => setup.captureCharFrame().includes("enabled: all"));
 }
 
 async function collectionFixture(): Promise<{ home: string; left: string; right: string; collection: SkillsCollection }> {
@@ -201,6 +208,8 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     await setup.waitFor(() => setup.captureCharFrame().includes("Disabled alpha."));
     expect(await exists(path.join(right, "alpha"))).toBe(false);
     expect(await readFile(path.join(left, "alpha", "SKILL.md"), "utf8")).toContain("Alpha body");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("enabled: disabled") && setup.captureCharFrame().includes("Claude body"));
     await setup.mockInput.typeText("d");
     await setup.waitFor(() => setup.captureCharFrame().includes("Remove skill"));
     expect(confirmationText(setup.captureCharFrame(), "Remove skill")).toContain(path.join(right, ".disabled_skills", "alpha"));
@@ -425,7 +434,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       [...row].flatMap((character, index) => "┌┐└┘".includes(character) ? [index] : []));
     expect(corners(frame)).toEqual(corners(original));
     expect(frame[height - 3]!.indexOf("x app updates · ? help")).toBe(original[height - 3]!.indexOf("x app updates · ? help"));
-    expect(frame[0]).toContain("scope: All · enabled: all · directories: 2/2");
+    expect(frame[0]).toContain("scope: All · enabled: enabled · directories: 2/2");
     expect(frame[0]).not.toMatch(/s cope|e nabled|d irectories/);
   });
 
@@ -603,7 +612,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(frame).toContain("Entry: directory");
       expect(frame).toContain(`Directory: "${skillsDir}"`);
       expect(frame).not.toContain("local (mine)");
-      expect(frame).toContain("○   beta");
+      expect(frame).not.toContain("○   beta");
       await setup.mockInput.typeText("r");
       await setup.waitFor(() => setup.captureCharFrame().includes("Alpha body"));
       expect(frame).not.toContain("Checking skill updates");
@@ -618,6 +627,57 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     } finally {
       setup.renderer.destroy();
     }
+  });
+
+  it("defaults to enabled skills and cycles through disabled and all states", async () => {
+    const { skillsDir } = await fixture();
+    const setup = await createTestRenderer({ width: 180, height: 30 });
+    await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
+    await setup.waitFor(() => setup.captureCharFrame().includes("◉   alpha"));
+    let frame = setup.captureCharFrame();
+    expect(frame).toContain("Skills 1 shown · scope: All · enabled: enabled");
+    expect(frame).not.toContain("○   beta");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("○   beta"));
+    frame = setup.captureCharFrame();
+    expect(frame).toContain("Skills 1 shown · scope: All · enabled: disabled");
+    expect(frame).not.toContain("◉   alpha");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("enabled: all"));
+    frame = setup.captureCharFrame();
+    expect(frame).toContain("Skills 2 shown · scope: All · enabled: all");
+    expect(frame).toContain("◉   alpha");
+    expect(frame).toContain("○   beta");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("enabled: enabled"));
+    expect(setup.captureCharFrame()).toContain("Skills 1 shown");
+    expect(setup.captureCharFrame()).not.toContain("○   beta");
+  });
+
+  it("intersects state, source and search filters without revealing hidden folders", async () => {
+    const { right, collection } = await collectionFixture();
+    collection.roots[1]!.visible = false;
+    await mkdir(path.join(right, ".disabled_skills", "beta"), { recursive: true });
+    await writeFile(path.join(right, ".disabled_skills", "beta", "SKILL.md"), "# Hidden Claude beta\n");
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("ss/beta");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("filter: beta (Esc to clear)"));
+    expect(setup.captureCharFrame()).toContain("Skills 0 shown · scope: Local · enabled: enabled");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Beta body"));
+    expect(setup.captureCharFrame()).toContain("Skills 1 shown · scope: Local · enabled: disabled");
+    expect(setup.captureCharFrame()).not.toContain("Hidden Claude beta");
+    await setup.mockInput.typeText("e");
+    await setup.waitFor(() => setup.captureCharFrame().includes("enabled: all"));
+    expect(setup.captureCharFrame()).toContain("Skills 1 shown · scope: Local · enabled: all");
+    await setup.mockInput.typeText("s");
+    await setup.waitFor(() => setup.captureCharFrame().includes("scope: All"));
+    await setup.mockInput.typeText("s");
+    await setup.waitFor(() => setup.captureCharFrame().includes("scope: From a repo"));
+    expect(setup.captureCharFrame()).toContain("Skills 0 shown");
+    expect(setup.captureCharFrame()).toContain("filter: beta (Esc to clear) · directories: 1/2");
   });
 
   it("reserves one footer notification row across resize and update results", async () => {
@@ -758,6 +818,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
       await setup.waitFor(() => check.mock.calls.length === 1 && setup.captureCharFrame().includes("│ alpha "));
+      await showAllStates(setup);
       const listContents = (frame: string) => frame.split("\n")
         .filter((row) => row.startsWith("│"))
         .map((row) => row.split("│")[1]!.replace(/[█▀▄]/g, " ").trimEnd());
@@ -864,6 +925,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
       await setup.waitFor(() => setup.captureCharFrame().includes("◉ ⎇ alpha"));
+      await showAllStates(setup);
       let frame = setup.captureCharFrame();
       expect(frame).toContain("○   beta");
       expect(frame).toContain("scope: All");
@@ -976,7 +1038,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(body).toContain("GitHub main");
       expect(body).toContain("npm install scripts run with your user permissions.");
       expect(body).toContain("https://registry.npmjs.org");
-      expect(body).toContain("Skills directory:");
+      expect(body).toContain("Skills directory override:");
       expect(body).toContain("restarts");
       expect(body).toMatch(/y (install|update)/);
       setup.mockInput.pressEscape();
@@ -1046,7 +1108,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await setup.waitFor(() => cliRefreshTitle(setup.captureCharFrame()) !== null);
       const frame = setup.captureCharFrame();
       const review = confirmationText(frame, cliRefreshTitle(frame)!);
-      expect(review).toContain("Skills directory:");
+      expect(review).toContain("Skills directory override:");
       expect(review).toContain("技");
       expect(review).toContain("界");
       expect(review).toContain("ending");
@@ -1058,7 +1120,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(review).toMatch(/y (install|update)/);
       expect(review).not.toContain("PgUp/PgDn scroll");
       const rows = frame.split("\n");
-      const pathRow = rows.findIndex((row) => row.includes("Skills directory:"));
+      const pathRow = rows.findIndex((row) => row.includes("Skills directory override:"));
       expect(pathRow).toBeGreaterThanOrEqual(0);
       expect(rows.findIndex((row, index) => index > pathRow && row.includes("技"))).toBeGreaterThan(pathRow);
       expect(fetch).toHaveBeenCalledTimes(2);
@@ -1216,7 +1278,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       const frame = setup.captureCharFrame();
       expect(frame).toContain("x app updates · ? help");
       expect(frame).not.toContain("o pen");
-      expect(frame).toContain("scope: All · enabled: all");
+      expect(frame).toContain("scope: All · enabled: enabled");
       expect(frame).not.toContain("s cope: All");
       expect(frame).toContain("scope · enabled");
       expect(frame).not.toContain("s cope");
@@ -1233,11 +1295,11 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(header?.spans.some((span) => span.text === "e" && span.fg.equals(RGBA.fromHex("#C6A0F6")))).toBe(true);
       const headerCells = header!.spans.flatMap((span) => Array.from(span.text, (character) => ({ character, fg: span.fg })));
       const headerString = headerCells.map((cell) => cell.character).join("");
-      const shortcutStart = headerString.indexOf("scope · enabled", headerString.indexOf("enabled: all") + "enabled: all".length);
+      const shortcutStart = headerString.indexOf("scope · enabled", headerString.indexOf("enabled: enabled") + "enabled: enabled".length);
       expect(shortcutStart).toBeGreaterThan(0);
       const accent = RGBA.fromHex("#C6A0F6");
       const scopeKey = headerString.indexOf("scope: All");
-      const stateKey = headerString.indexOf("enabled: all");
+      const stateKey = headerString.indexOf("enabled: enabled");
       expect(scopeKey).toBeGreaterThanOrEqual(0);
       expect(stateKey).toBeGreaterThanOrEqual(0);
       expect(headerCells.slice(0, shortcutStart)
@@ -1249,7 +1311,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       setup.resize(100, 30);
       await setup.renderOnce();
       const compactHeader = setup.captureCharFrame().split("\n")[0]!;
-      expect(compactHeader).toMatch(/enabled: all\s+(?:.*\s)?scope · enabled/);
+      expect(compactHeader).toMatch(/enabled: enabled\s+(?:.*\s)?scope · enabled/);
       const compactHeaderSpans = setup.captureSpans().lines.find((line) =>
         line.spans.map((span) => span.text).join("").includes("scope · enabled"));
       expect(compactHeaderSpans?.spans.some((span) => span.text === "s" && span.fg.equals(RGBA.fromHex("#C6A0F6")))).toBe(true);
@@ -1264,7 +1326,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await setup.waitFor(() => setup.captureCharFrame().includes("Alpha body"));
       await setup.mockInput.typeText("/alpha");
       setup.mockInput.pressEnter();
-      await setup.waitFor(() => setup.captureCharFrame().includes("scope: All · enabled: all · filter: alpha"));
+      await setup.waitFor(() => setup.captureCharFrame().includes("scope: All · enabled: enabled · filter: alpha"));
       expect(setup.captureCharFrame()).not.toContain("f ilter: alpha");
     } finally {
       setup.renderer.destroy();
@@ -1616,7 +1678,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       const review = confirmationText(setup.captureCharFrame(), title);
       expect(title.includes("switch to main")).toBe(switches);
       expect(review).toContain(switches ? "Switches the app to GitHub main" : `Keeps the current app version (${commit!.slice(0, 7)})`);
-      expect(review).toContain(`Skills directory: "${skillsDir}"`);
+      expect(review).toContain(`Skills directory override: "${skillsDir}"`);
       expect(review).toContain("https://registry.npmjs.org");
       expect(review).toContain("npm install scripts run with your user permissions.");
       expect(review).toContain("restarts");
@@ -1629,7 +1691,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       const both = confirmationText(setup.captureCharFrame(), "Update app and CLI");
       expect(both).toContain("GitHub main");
       expect(both).toContain("Vercel skills CLI");
-      expect(both).toContain(`Skills directory: "${skillsDir}"`);
+      expect(both).toContain(`Skills directory override: "${skillsDir}"`);
       expect(both).toContain("https://registry.npmjs.org");
       expect(both).toContain("npm install scripts run with your user permissions.");
       expect(both).toContain("restarts");
@@ -1739,7 +1801,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await setup.waitFor(() => cliRefreshTitle(setup.captureCharFrame()) !== null);
       const title = cliRefreshTitle(setup.captureCharFrame())!;
       const review = confirmationText(setup.captureCharFrame(), title);
-      expect(review).toContain("Skills directory:");
+      expect(review).toContain("Skills directory override:");
       expect(review).toContain(path.basename(home));
       expect(review).toContain("new");
       expect(review).toContain("'skills'\\n\"");
@@ -1849,7 +1911,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(review).toContain("https://registry.example.invalid");
       expect(review).toContain("GitHub");
       const reviewBody = confirmationText(review, cliRefreshTitle(review)!);
-      expect(reviewBody).toContain("Skills directory:");
+      expect(reviewBody).toContain("Skills directory override:");
       expect(reviewBody).toContain(path.basename(home));
       expect(reviewBody).toContain("second");
       expect(reviewBody).toContain("installation\"");
@@ -2022,7 +2084,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const setup = await createTestRenderer({ width: 140, height: 24 });
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
-      await setup.renderOnce();
+      await showAllStates(setup);
       const rows = setup.captureCharFrame().split("\n");
       const betaRow = rows.findIndex((row) => row.includes("○   beta"));
       expect(betaRow).toBeGreaterThanOrEqual(0);
@@ -2316,6 +2378,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const setup = await createTestRenderer({ width: 180, height: 30 });
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
+      await showAllStates(setup);
       await setup.waitFor(() => setup.captureCharFrame().includes("○   beta"));
       let rows = setup.captureCharFrame().split("\n");
       let row = rows.findIndex((line) => line.includes("◉   broken"));
@@ -2523,7 +2586,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
       await setup.waitFor(() => check.mock.calls.length === 1);
       const checkingHeader = setup.captureCharFrame().split("\n")[0]!;
-      expect(checkingHeader).toContain("Skills 2 shown · scope: All · enabled: all");
+      expect(checkingHeader).toContain("Skills 1 shown · scope: All · enabled: enabled");
       expect(checkingHeader).not.toMatch(/checking|update|unavailable|s cope|e nabled/i);
       const skills = check.mock.calls[0]![0];
       const alpha = skills.find((skill) => skill.name === "alpha")!;
@@ -2536,11 +2599,12 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       pending.resolve({ updated: [alpha.id], unavailable: [{ id: beta.id, name: beta.name, reason: "HTTP 403" }] });
       const frame = setup.captureCharFrame();
       const header = frame.split("\n")[0]!;
-      expect(header).toContain("Skills 2 shown · scope: All · enabled: all");
+      expect(header).toContain("Skills 1 shown · scope: All · enabled: enabled");
       expect(header).not.toMatch(/checking|update|unavailable|s cope|e nabled/i);
       expect(frame).toContain("◉ ⎇ alpha *");
       expect(frame).toContain("u update · p update all");
       expect(frame).toContain("x app updates · ? help");
+      await showAllStates(setup);
       await setup.mockInput.typeText("j");
       await setup.waitFor(() => setup.captureCharFrame().includes("Update check unavailable for beta: HTTP 403"));
       expect(setup.captureCharFrame()).toContain("○ ⎇ beta ?");
@@ -2603,6 +2667,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(setup.captureCharFrame()).not.toContain("Review saved sources");
       expect(setup.captureCharFrame()).not.toContain("Review prepared skill changes");
       expect(apply).toHaveBeenCalledTimes(1);
+      await showAllStates(setup);
       await setup.mockInput.typeText("j");
       await setup.waitFor(() => setup.captureCharFrame().includes("Beta body"));
       await setup.mockInput.typeText("j");
@@ -2736,7 +2801,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
       await setup.renderOnce();
       const header = setup.captureCharFrame().split("\n")[0]!;
-      expect(header).toContain("Skills 2 shown · scope: All · enabled: all");
+      expect(header).toContain("Skills 1 shown · scope: All · enabled: enabled");
       expect(header).not.toMatch(/checking|update|unavailable|s cope|e nabled/i);
       expect(check).not.toHaveBeenCalled();
     } finally {
