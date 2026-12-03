@@ -42,6 +42,7 @@ beforeEach(async () => {
 
 afterEach(async () => {
   await rm(sandbox, { recursive: true, force: true });
+  vi.unstubAllEnvs();
 });
 
 async function expectMissing(path: string): Promise<void> {
@@ -350,6 +351,93 @@ describe("CLI lock publication", () => {
   });
 
 });
+
+describe("CLI tracking entry transactions", () => {
+  async function trackedCatalog(): Promise<{ file: string; content: string }> {
+    await withSkillsLock(root, async () => {});
+    const directory = join(skillsDir, ".skills-manager", "skills");
+    await mkdir(directory, { mode: 0o700 });
+    const file = join(directory, ".skill-lock.json");
+    const content = JSON.stringify({ version: 3, skills: {
+      foo: { source: "owner/repo", sourceType: "github", sourceUrl: "https://github.com/owner/repo",
+        skillPath: "skills/foo", skillFolderHash: "opaque-original", installedAt: "original", updatedAt: "original",
+        ref: "release", installMode: "copy", future: { retained: [1, 2] } },
+      unrelated: { source: "preserved" },
+    }, dismissed: { welcome: true } });
+    await writeFile(file, content, { mode: 0o600 });
+    return { file, content };
+  }
+
+  it("rolls back the native move and source archive when catalog publication fails", async () => {
+    const catalog = await trackedCatalog();
+    const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      if (String(to) === catalog.file) throw new Error("injected catalog publication failure");
+      return actual.rename(from, to);
+    });
+    const skill = join(skillsDir, "foo"), version = await fingerprintTree(skill);
+
+    await expect(disableSkill(root, "foo", version)).rejects.toThrow(/injected catalog publication failure/);
+    expect(await fingerprintTree(skill)).toBe(version);
+    expect(await readFile(catalog.file, "utf8")).toBe(catalog.content);
+    await expectMissing(join(skillsDir, ".disabled_skills", "foo"));
+    await expectMissing(join(skillsDir, ".skills-manager", "metadata", "foo.json"));
+    await expectMissing(join(skillsDir, ".skills-manager", "journal"));
+    await expectOutsideUnchanged();
+  });
+
+  it("retains a conflicted catalog and recovery evidence until its original contents return", async () => {
+    const catalog = await trackedCatalog();
+    const actual = await vi.importActual<typeof FsPromises>("node:fs/promises");
+    const skill = join(skillsDir, "foo"), disabled = join(skillsDir, ".disabled_skills", "foo");
+    const newer = JSON.stringify({ ...JSON.parse(catalog.content), dismissed: { userChanged: true } });
+    vi.mocked(rename).mockImplementation(async (from, to) => {
+      await actual.rename(from, to);
+      if (String(from) === skill && String(to) === disabled) await writeFile(catalog.file, newer);
+    });
+
+    await expect(disableSkill(root, "foo", await fingerprintTree(skill))).rejects.toThrow(/Recovery data retained/);
+    expect(await readFile(catalog.file, "utf8")).toBe(newer);
+    expect(await readFile(join(disabled, "SKILL.md"), "utf8")).toBe(skillContents);
+    expect(await readManagedMetadata(root.path, "foo", root)).toContain("opaque-original");
+    await expectMissing(skill);
+    await expect(lstat(join(skillsDir, ".skills-manager", "journal"))).resolves.toBeDefined();
+
+    await writeFile(catalog.file, catalog.content);
+    await recoverSkills(root);
+    expect(await readFile(join(skill, "SKILL.md"), "utf8")).toBe(skillContents);
+    expect(await readFile(catalog.file, "utf8")).toBe(catalog.content);
+    await expectMissing(disabled);
+    await expectMissing(join(skillsDir, ".skills-manager", "journal"));
+  });
+
+  it("refuses global authority forged in a custom root's persisted journal", async () => {
+    vi.stubEnv("HOME", sandbox);
+    vi.stubEnv("XDG_STATE_HOME", join(sandbox, "state"));
+    await withSkillsLock(root, async () => {});
+    const catalog = join(sandbox, "state", "skills", ".skill-lock.json");
+    await mkdir(join(sandbox, "state", "skills"), { recursive: true });
+    await writeFile(catalog, lockContents, { mode: 0o600 });
+    const snapshot = await snapshotCliLock(catalog);
+    const skill = join(skillsDir, "foo"), disabled = join(skillsDir, ".disabled_skills", "foo");
+    const fingerprint = await fingerprintTree(skill);
+    await mkdir(join(skillsDir, ".disabled_skills"));
+    await rename(skill, disabled);
+    await writeFile(join(skillsDir, ".skills-manager", "journal"), JSON.stringify({
+      version: 2, rootIdentity: root.identity, phase: "intent",
+      moves: [{ from: "foo", to: ".disabled_skills/foo", fingerprint }],
+      rollbackCleanup: [], commitCleanup: [],
+      cliLocks: [{ snapshot, content: JSON.stringify({ version: 3, skills: {} }) }],
+    }), { mode: 0o600 });
+
+    await expect(recoverSkills(root)).rejects.toThrow(/preserving all data/);
+    expect(await readFile(catalog, "utf8")).toBe(lockContents);
+    expect(await readFile(join(disabled, "SKILL.md"), "utf8")).toBe(skillContents);
+    await expectMissing(skill);
+    await expect(lstat(join(skillsDir, ".skills-manager", "journal"))).resolves.toBeDefined();
+  });
+});
+
 
 describe("disposable workspaces", () => {
   it("cleans only the identified workspace and preserves unrelated siblings", async () => {

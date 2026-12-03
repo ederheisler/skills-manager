@@ -34,7 +34,23 @@ describe("Node release artifact", () => {
       expect((await lstat(template)).isFile()).toBe(true);
       // This copied fixture is unsourced, even when the test itself runs from an archive.
       await writeFile(template, "$Format:%H$\n$Format:%T$\n");
-      await symlink(path.join(project, "node_modules"), path.join(source, "node_modules"), "dir");
+      const lock = JSON.parse(await readFile(path.join(project, "package-lock.json"), "utf8")) as {
+        packages: Record<string, { inBundle?: boolean }>;
+      };
+      const bundledRoots = new Set(Object.entries(lock.packages)
+        .filter(([, entry]) => entry.inBundle)
+        .map(([location]) => location.split("/")[1]));
+      const modules = path.join(source, "node_modules");
+      await mkdir(modules);
+      // npm traverses linked packages outside this fixture, losing bundled transitive edges.
+      // Copy the lockfile's bundled roots (including nested packages); reuse other dependencies.
+      for (const entry of await readdir(path.join(project, "node_modules"), { withFileTypes: true })) {
+        if (entry.name === ".package-lock.json") continue;
+        const original = path.join(project, "node_modules", entry.name);
+        const target = path.join(modules, entry.name);
+        if (bundledRoots.has(entry.name)) await cp(original, target, { recursive: true });
+        else await symlink(original, target, entry.isDirectory() ? "dir" : "file");
+      }
       await mkdir(path.join(source, "dist", "actions"), { recursive: true });
       await mkdir(path.join(source, ".claude"));
       await writeFile(path.join(source, ".claude", "settings.json"), "private settings\n");

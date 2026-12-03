@@ -113,6 +113,10 @@ Completed setup is saved in `$XDG_CONFIG_HOME/skills-manager/config.json` when `
 
 The browse list identifies each skill's location. Enable, disable, remove, and update act in that entry's folder. Each folder keeps its own disabled entries and managed tracking. A failure in one folder does not prevent actions in the others.
 
+The `skills` CLI keeps an active catalog, its record of installed skills. Disable and remove clear the selected record after its last active agent copy disappears. Disable saves the original CLI source record for re-enable. Other active copies keep their shared record. Upstream repository locks stay read-only.
+
+Disabled skills still receive CLI checks, updates, and reviewed replacements from their saved source. Re-enable restores the saved record without inventing source or version data. A conflicting record stops the action instead of replacing another installation's tracking.
+
 Before installation, the review shows `Install to`. Press `c` in search results or the review to choose another configured folder, including one hidden from browsing. You can choose a destination before preparing an unavailable default. Use Space to select multiple destinations explicitly. The default selects only one folder. Each destination runs separately, and partial failures remain visible. Successful destinations are not rolled back when another fails.
 
 Onboarding does not create Git state, rewrite installer locks, or ask about Git. Git view uses one active skills folder and its repository at a time. File changes and local commits stay within that folder. The app never initializes Git, commits, changes a remote, or pushes automatically. Review dialogs default to cancellation.

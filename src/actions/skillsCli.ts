@@ -2,11 +2,12 @@ import { lstat, mkdir, mkdtemp, readdir, realpath, rmdir, writeFile } from "node
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { isDeepStrictEqual } from "node:util";
-import { assertApprovedSkillsRoot, directoryIdentity, fingerprintContents, fingerprintSkill, fingerprintTree, importSkill, listSkillPaths, publishCliLock, readSkillFiles, readSkillPath, removeDisposableTree, snapshotCliLock, withSkillsLock, type ApprovedSkillsRoot, type CliLockSnapshot } from "./boundary.js";
+import { assertApprovedSkillsRoot, deleteReviewedSkill, directoryIdentity, fingerprintContents, fingerprintSkill, fingerprintTree, globalCliLockPath, importSkill, listSkillPaths, moveReviewedSkill, readManagedMetadata, readSkillFiles, readSkillPath, removeDisposableTree, snapshotCliLock, withCliLocks, withSkillsLock, type ApprovedSkillsRoot, type CliLockPublication, type CliLockSnapshot } from "./boundary.js";
 import { runConfinedSkills } from "./sandbox.js";
+import { globalCatalogUse, globalSkillDirectories, matchingGlobalSkillPaths } from "./cliDirectories.js";
 import type { LockEntry, Skill } from "../state/types.js";
 import { isRecord } from "../state/validation.js";
-import { cliLockPath, matchUpstreamReceipt, physicalRootIdentity, readExternalClaim, validSourceEntry } from "../state/upstreamProvenance.js";
+import { cliLockPath, cliSourceEntry, matchUpstreamReceipt, physicalRootIdentity, readExternalClaim, readSuspendedCliTracking, suspendedCliMetadata, validSourceEntry, type SuspendedCliRecord } from "../state/upstreamProvenance.js";
 
 
 export interface PreparedSkillChange {
@@ -25,6 +26,7 @@ interface PendingImport {
   destination: string;
   expectedVersion?: string;
   metadata?: string;
+  expectedMetadata?: string | null;
 }
 
 interface CliTracking {
@@ -37,7 +39,7 @@ interface Pending {
   workspace: string;
   workspaceIdentity: string;
   imports: PendingImport[];
-  cliLock?: CliTracking & { content: string };
+  cliLocks?: Array<CliTracking & { content: string }>;
   consumed: boolean;
 }
 
@@ -48,7 +50,7 @@ const SHORTHAND = /^[\w.-]+\/[\w.-]+(?:\/[\w./-]+)?(?:@[\w.-]+)?$/;
 const FRAGMENT = /^(?:[\w.!~*'()\/-]|%[a-fA-F0-9]{2})*(?:@(?:[\w.!~*'()\/-]|%[a-fA-F0-9]{2})+)?$/;
 
 function validName(name: string): boolean {
-  return name !== "" && name !== "." && name !== ".." && name !== ".git" && name !== ".disabled_skills" && name !== ".skills-manager"
+  return !["", ".", "..", ".git", ".disabled_skills", ".skills-manager"].includes(name.toLowerCase())
     && Buffer.byteLength(name) <= 255 && !name.includes("/") && !name.includes("\\") && !CONTROL.test(name);
 }
 
@@ -104,19 +106,7 @@ function matchesStagedSource(entry: LockEntry, reported: string, requested: stri
 }
 function stagedLockEntry(value: unknown, name: string): LockEntry | null {
   if (!isRecord(value) || value.version !== 3 || !isRecord(value.skills)) return null;
-  const entry = value.skills[name];
-  if (!isRecord(entry) || typeof entry.source !== "string" || typeof entry.sourceType !== "string"
-    || typeof entry.sourceUrl !== "string" || typeof entry.installedAt !== "string" || typeof entry.updatedAt !== "string"
-    || (entry.skillPath !== undefined && typeof entry.skillPath !== "string")
-    || (entry.skillFolderHash !== undefined && typeof entry.skillFolderHash !== "string")
-    || (entry.ref !== undefined && typeof entry.ref !== "string")) return null;
-  return {
-    source: entry.source, sourceType: entry.sourceType, sourceUrl: entry.sourceUrl,
-    skillPath: typeof entry.skillPath === "string" ? entry.skillPath : "",
-    skillFolderHash: typeof entry.skillFolderHash === "string" ? entry.skillFolderHash : "",
-    installedAt: entry.installedAt, updatedAt: entry.updatedAt,
-    ...(typeof entry.ref === "string" ? { ref: entry.ref } : {}),
-  };
+  return cliSourceEntry(value.skills[name]);
 }
 
 function explicitSourceEntry(source: string, localSource?: string): LockEntry {
@@ -243,6 +233,168 @@ async function snapshotInstallationLock(root: ApprovedSkillsRoot): Promise<CliTr
   // Bootstrap owned state first so its creation cannot invalidate a missing-parent snapshot.
   return scoped ? withSkillsLock(root, snapshot) : snapshot();
 }
+async function pruneCliCatalog(snapshot: CliLockSnapshot, names: ReadonlySet<string>): Promise<string> {
+  const before = parseCliSnapshot(snapshot);
+  const selected = [...names].filter((name) => Object.hasOwn(before.skills, name));
+  if (!selected.length) return snapshot.content;
+  if (selected.some((name) => !validName(name) || name.startsWith("-"))) throw new Error("The CLI cannot safely select this tracking key.");
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "skills-manager-tracking-")));
+  const identity = await directoryIdentity(workspace);
+  try {
+    await Promise.all(["home", "config", "cache", "data", "state", "tmp"].map((name) => mkdir(path.join(workspace, name))));
+    await mkdir(path.join(workspace, "state", "skills"));
+    await writeFile(path.join(workspace, "state", "skills", ".skill-lock.json"), snapshot.content);
+    // Lock keys are native selectors even when the skill is already absent.
+    // Never run host remove: it can delete every agent's canonical/shared copy.
+    await runConfinedSkills(workspace, ["remove", ...selected, "-g", "-y", "--agent", "codex"]);
+    const generated = await snapshotCliLock(path.join(workspace, "state", "skills", ".skill-lock.json"));
+    if (generated.identity === "missing") throw new Error("The CLI did not publish its removal tracking.");
+    const after = parseCliLock(generated.content);
+    assertOnlySelectedLockEntriesChanged(before, after, new Set(selected), false);
+    if (selected.some((name) => Object.hasOwn(after.skills, name))) throw new Error("The CLI did not remove the selected tracking key.");
+    return generated.content;
+  } finally { await removeDisposableTree(workspace, identity); }
+}
+
+async function globalTrackedPaths(name: string, entry: Record<string, unknown>): Promise<string[]> {
+  const workspace = await realpath(await mkdtemp(path.join(tmpdir(), "skills-manager-global-list-")));
+  const identity = await directoryIdentity(workspace);
+  try {
+    const state = path.join(workspace, "state");
+    await mkdir(path.join(state, "skills"), { recursive: true });
+    await writeFile(path.join(state, "skills", ".skill-lock.json"), JSON.stringify({ version: 3, skills: { [name]: entry } }));
+    return await matchingGlobalSkillPaths(state, workspace);
+  } finally { await removeDisposableTree(workspace, identity); }
+}
+
+async function inheritedLifecycleCatalog(root: ApprovedSkillsRoot): Promise<{ snapshot: CliLockSnapshot; lock: CliLock } | null> {
+  const file = path.join(path.dirname(root.path), ".skill-lock.json");
+  const entry = await lstat(file).catch((cause: unknown) => {
+    if (isRecord(cause) && cause.code === "ENOENT") return null;
+    throw cause;
+  });
+  // This is unowned evidence, never a publication destination or link authority.
+  if (!entry?.isFile() || entry.isSymbolicLink() || entry.nlink !== 1 || entry.size > 1024 * 1024) return null;
+  const snapshot = await snapshotCliLock(file);
+  let value: unknown;
+  try { value = JSON.parse(snapshot.content); } catch { return null; }
+  if (!isRecord(value) || value.version !== 3 || !isRecord(value.skills)) return null;
+  return { snapshot, lock: value as CliLock };
+}
+
+function restoreCliRecord(snapshot: CliLockSnapshot, name: string, entry: Record<string, unknown>, inherited?: CliLock): string {
+  const current = parseCliSnapshot(snapshot);
+  if (Object.hasOwn(current.skills, name)) {
+    if (!isDeepStrictEqual(current.skills[name], entry)) throw new Error("A conflicting CLI source record already exists; refresh before enabling.");
+    return snapshot.content;
+  }
+  // Transport the exact original record. Do not calculate a version/hash/ref or
+  // invoke add, which would replace the original installation evidence.
+  const baseline = snapshot.identity === "missing" && inherited ? inherited : current;
+  return JSON.stringify({ ...baseline, skills: { ...baseline.skills, [name]: entry } }, null, 2) + "\n";
+}
+
+/** Native entry operations plus explicitly scoped CLI catalog bookkeeping. */
+export async function changeSkillTracking(root: ApprovedSkillsRoot, name: string, expectedVersion: string, operation: "disable" | "enable" | "remove", expectedPath?: string): Promise<void> {
+  if (!validName(name)) throw new Error("Invalid skill name.");
+  const active = path.join(root.path, name), disabled = path.join(root.path, ".disabled_skills", name);
+  const selected = operation === "enable" ? disabled : operation === "disable" ? active : expectedPath;
+  if (selected !== active && selected !== disabled) throw new Error("Removal requires the exact selected skill path.");
+  await withSkillsLock(root, async () => {
+    if (await fingerprintSkill(root, name, selected) !== expectedVersion) throw new Error("Reviewed skill changed since confirmation.");
+    const directories = await globalSkillDirectories();
+    const ownPath = await cliLockPath(root.path), globalPath = globalCliLockPath();
+    await withCliLocks([ownPath, globalPath], async () => {
+      const placement = await globalCatalogUse(root, name, directories);
+      const own = await snapshotCliLock(ownPath);
+      const global = placement.authorized && ownPath !== globalPath ? await snapshotCliLock(globalPath) : ownPath === globalPath ? own : null;
+      const inherited = own.identity === "missing" && ownPath !== globalPath ? await inheritedLifecycleCatalog(root) : null;
+      const archive = await readSuspendedCliTracking(root, name);
+      const rawMetadata = await readManagedMetadata(root.path, name, root);
+      if (rawMetadata !== null) {
+        const metadata: unknown = JSON.parse(rawMetadata);
+        if (isRecord(metadata) && Object.hasOwn(metadata, "cliTracking") && !archive) throw new Error("Suspended CLI evidence is invalid; preserving the skill and metadata.");
+      }
+      const records: SuspendedCliRecord[] = [];
+      const publications: CliLockPublication[] = [];
+      const ownLock = inherited?.lock ?? parseCliSnapshot(own);
+      const ownEntry = ownLock.skills[name];
+      const globalEntry = global ? parseCliSnapshot(global).skills[name] : undefined;
+      const matching = operation !== "enable" && isRecord(globalEntry) ? await globalTrackedPaths(name, globalEntry) : [];
+      const use = matching.length ? await globalCatalogUse(root, name, directories, matching) : placement;
+      const addPublication = (snapshot: CliLockSnapshot, content: string): void => {
+        if (content !== snapshot.content) publications.push({ snapshot, content });
+      };
+      let metadata: string | null | undefined;
+      if (operation === "enable") {
+        for (const record of archive?.records ?? []) {
+          if (record.scope === "global" && use.authorized && global) addPublication(global, restoreCliRecord(global, name, record.entry));
+        }
+        if (ownPath !== globalPath) {
+          const record = archive?.records.find((item) => item.scope === "root") ?? archive?.records[0];
+          if (record) addPublication(own, restoreCliRecord(own, name, record.entry, inherited?.lock));
+        }
+        metadata = archive ? await suspendedCliMetadata(root, name, []) : undefined;
+      } else {
+        if (isRecord(ownEntry)) records.push({ scope: ownPath === globalPath ? "global" : "root", entry: ownEntry });
+        if (isRecord(globalEntry) && ownPath !== globalPath) records.push({ scope: "global", entry: globalEntry });
+        if (Object.hasOwn(ownLock.skills, name) && (ownPath !== globalPath || !use.otherActive)) {
+          addPublication(own, await pruneCliCatalog(inherited?.snapshot ?? own, new Set([name])));
+        }
+        if (global && ownPath !== globalPath && Object.hasOwn(parseCliSnapshot(global).skills, name) && !use.otherActive) {
+          addPublication(global, await pruneCliCatalog(global, new Set([name])));
+        }
+        if (operation === "disable") metadata = records.length ? await suspendedCliMetadata(root, name, records) : undefined;
+      }
+      if (inherited && !isDeepStrictEqual(await snapshotCliLock(inherited.snapshot.path), inherited.snapshot)) throw new Error("Inherited CLI evidence changed; refresh before changing the skill.");
+      if (operation === "remove") await deleteReviewedSkill(root, name, selected, expectedVersion, { locks: publications });
+      else await moveReviewedSkill(root, name, expectedVersion, operation, { metadata, locks: publications });
+    });
+  });
+}
+async function prepareTrackingPublication(root: ApprovedSkillsRoot, imports: PendingImport[], tracking: CliTracking, generatedText: string, suspendedNames: ReadonlySet<string> = new Set()): Promise<Array<CliTracking & { content: string }>> {
+  const disabled = imports.filter((entry) => path.dirname(entry.destination) === path.join(root.path, ".disabled_skills"));
+  if (!disabled.length && !suspendedNames.size) return [{ ...tracking, content: generatedText }];
+  const generated = parseCliLock(generatedText), original = parseCliSnapshot(tracking.snapshot);
+  const globalPath = globalCliLockPath(), ownGlobal = tracking.snapshot.path === globalPath;
+  const directories = await globalSkillDirectories();
+  const pruneOwn = new Set<string>(), pruneGlobal = new Set<string>();
+  let global: CliLockSnapshot | undefined;
+  for (const name of suspendedNames) {
+    if (imports.some((item) => item.name === name)) continue;
+    if (Object.hasOwn(original.skills, name)) generated.skills[name] = original.skills[name];
+    else pruneOwn.add(name);
+  }
+  for (const item of disabled) {
+    const raw = generated.skills[item.name];
+    if (!isRecord(raw)) throw new Error("The CLI did not retain the disabled skill's source evidence.");
+    const metadata = await readManagedMetadata(root.path, item.name, root);
+    if (item.expectedMetadata !== undefined && metadata !== item.expectedMetadata) throw new Error("Suspended source metadata changed during preparation.");
+    const archive = await readSuspendedCliTracking(root, item.name);
+    const placement = await globalCatalogUse(root, item.name, directories);
+    if (!ownGlobal && placement.authorized) global ??= await snapshotCliLock(globalPath);
+    const live = ownGlobal ? original.skills[item.name] : global ? parseCliSnapshot(global).skills[item.name] : undefined;
+    const matching = placement.authorized && isRecord(live) ? await globalTrackedPaths(item.name, live) : [];
+    const use = matching.length ? await globalCatalogUse(root, item.name, directories, matching) : placement;
+    const scopes = new Set<"root" | "global">((archive?.records ?? []).map((record) => record.scope));
+    scopes.add(ownGlobal ? "global" : "root");
+    if (use.authorized) scopes.add("global");
+    item.metadata = (await suspendedCliMetadata(root, item.name, [...scopes].map((scope) => ({ scope, entry: raw })), item.metadata ?? metadata ?? undefined))!;
+    if (ownGlobal && use.otherActive && Object.hasOwn(original.skills, item.name)) {
+      // The generated record belongs to the disabled copy, not another live
+      // agent's installation. Preserve that live copy's opaque record verbatim.
+      generated.skills[item.name] = original.skills[item.name];
+    } else pruneOwn.add(item.name);
+    if (global && use.authorized && !use.otherActive && Object.hasOwn(parseCliSnapshot(global).skills, item.name)) pruneGlobal.add(item.name);
+  }
+  let content = JSON.stringify(generated, null, 2) + "\n";
+  if (pruneOwn.size) content = await pruneCliCatalog({ ...tracking.snapshot, identity: "prepared", content }, pruneOwn);
+  const publications: Array<CliTracking & { content: string }> = [{ ...tracking, content }];
+  if (global && pruneGlobal.size) publications.push({ snapshot: global, content: await pruneCliCatalog(global, pruneGlobal) });
+  return publications;
+}
+
+
 
 export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: string, target?: Skill, expected?: { ref?: string }): Promise<PreparedSkillChange> {
   await assertApprovedSkillsRoot(approved);
@@ -256,6 +408,7 @@ export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: 
     }
     await fingerprintSkill(approved, selected.name, expectedPath);
   }
+  const originalMetadata = selected ? await readManagedMetadata(root, selected.name, approved) : undefined;
   const resolvedSource = await sourceForSandbox(source);
   const tracking = resolvedSource.localSource ? undefined : await snapshotInstallationLock(approved);
   const lockSnapshot = tracking?.inherited ?? tracking?.snapshot;
@@ -350,14 +503,14 @@ export async function prepareSourceChange(approved: ApprovedSkillsRoot, source: 
       const historicalBaseline = selected ? priorReceipt?.historicalBaseline ?? "unknown" : "none";
       const rootIdentity = await physicalRootIdentity(approved);
       const metadata = JSON.stringify({ version: 2, root, rootIdentity, name, fingerprint: stagedContent, historicalBaseline, entry });
-      internal.imports.push({ name, staged, stagedVersion, destination, expectedVersion, metadata });
+      internal.imports.push({ name, staged, stagedVersion, destination, expectedVersion, metadata, expectedMetadata: originalMetadata });
       changes.push({ name, destination, enabled: selected?.enabled ?? true, files: [...after.keys()], action: selected ? "replace" : "install", review });
     }
     if (tracking && lockSnapshot && originalLock) {
       if (lockText === undefined || !stageLock) throw new Error("The skills CLI did not write its installation lock.");
       const updatedLock = parseCliLock(lockText);
       assertOnlySelectedLockEntriesChanged(originalLock, updatedLock, seen, lockSnapshot.identity === "missing");
-      internal.cliLock = { ...tracking, content: lockText };
+      internal.cliLocks = await prepareTrackingPublication(approved, internal.imports, tracking, lockText);
     }
     const prepared: PreparedSkillChange = { kind: selected ? "update" : "add", skillsDir: root, source, changes, workspace };
     for (const change of changes) { Object.freeze(change.files); Object.freeze(change); }
@@ -382,9 +535,11 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
   const tracking = await snapshotInstallationLock(approved);
   const snapshot = tracking.inherited ?? tracking.snapshot;
   const originalLock = parseCliSnapshot(snapshot);
+  let seedLock = originalLock;
   const failed: NonNullable<PreparedSkillChange["failed"]> = [];
-  const selected: Array<{ skill: Skill; version: string; document: Buffer }> = [];
+  const selected: Array<{ skill: Skill; version: string; document: Buffer; metadata: string | null }> = [];
   const names = new Set<string>();
+  const suspendedNames = new Set<string>();
   for (const skill of skills) {
     try {
       const expectedPath = skill.enabled ? path.join(approved.path, skill.name) : path.join(approved.path, ".disabled_skills", skill.name);
@@ -395,13 +550,15 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
       }
       if (names.has(skill.name.toLowerCase())) throw new Error("Multiple selected skill names are ambiguous to the CLI.");
       names.add(skill.name.toLowerCase());
-      const entry = originalLock.skills[skill.name];
+      const metadata = await readManagedMetadata(approved.path, skill.name, approved);
+      const archive = skill.enabled ? null : await readSuspendedCliTracking(approved, skill.name);
+      const record = archive?.records.find((item) => item.scope === (tracking.snapshot.path === globalCliLockPath() ? "global" : "root")) ?? archive?.records[0];
+      const entry = record?.entry ?? originalLock.skills[skill.name];
       const claim = await readExternalClaim(approved.path, skill.path, skill.name, approved);
       if (!isRecord(entry) || !claim || claim.sourceType === "local") {
         throw new Error("The skills CLI does not track this remote skill. Review a replacement to associate it.");
       }
-      const comparable = { ...entry, skillPath: entry.skillPath === undefined ? "" : entry.skillPath,
-        skillFolderHash: entry.skillFolderHash === undefined ? "" : entry.skillFolderHash };
+      const comparable = cliSourceEntry(entry);
       if (!skill.lockEntry || !isDeepStrictEqual(claim, skill.lockEntry) || !isDeepStrictEqual(comparable, claim)) {
         throw new Error("The saved source changed since selection. Refresh before updating.");
       }
@@ -414,7 +571,11 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
       if (document.kind !== "file" || document.truncated || await fingerprintSkill(approved, skill.name, skill.path) !== version) {
         throw new Error("The skill changed while preparing the CLI update.");
       }
-      selected.push({ skill, version, document: document.content });
+      if (record) {
+        seedLock = { ...seedLock, skills: { ...seedLock.skills, [skill.name]: record.entry } };
+        suspendedNames.add(skill.name);
+      }
+      selected.push({ skill, version, document: document.content, metadata });
     } catch (error) {
       failed.push({ id: skill.id, name: skill.name, reason: error instanceof Error ? error.message : String(error) });
     }
@@ -435,7 +596,7 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
     await mkdir(stagedRoot, { recursive: true });
     await mkdir(path.join(workspace, "home", ".codex"));
     await mkdir(path.join(workspace, "state", "skills"));
-    if (snapshot.content) await writeFile(path.join(workspace, "state", "skills", ".skill-lock.json"), snapshot.content);
+    if (seedLock !== originalLock || snapshot.content) await writeFile(path.join(workspace, "state", "skills", ".skill-lock.json"), seedLock === originalLock ? snapshot.content : JSON.stringify(seedLock));
     for (const { skill, document } of selected) {
       const staged = path.join(stagedRoot, skill.name);
       await mkdir(staged);
@@ -497,8 +658,8 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
       if (generatedSnapshot.identity === "missing") throw new Error("The skills CLI did not write its update lock.");
       const lockText = generatedSnapshot.content;
       const generated = parseCliLock(lockText);
-      assertOnlySelectedLockEntriesChanged(originalLock, generated, confirmed, snapshot.identity === "missing");
-      for (const { skill, version } of selected) {
+      assertOnlySelectedLockEntriesChanged(seedLock, generated, confirmed, snapshot.identity === "missing");
+      for (const { skill, version, metadata } of selected) {
         if (!confirmed.has(skill.name)) continue;
         if (!isRecord(generated.skills[skill.name])) throw new Error(`The CLI did not track the updated skill: ${skill.name}`);
         const staged = path.join(stagedRoot, skill.name);
@@ -509,11 +670,11 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
         if (await fingerprintTree(staged) !== stagedVersion || await fingerprintSkill(approved, skill.name, skill.path) !== version) {
           throw new Error("The skill changed while preparing the CLI update.");
         }
-        internal.imports.push({ name: skill.name, staged, stagedVersion, destination: skill.path, expectedVersion: version });
+        internal.imports.push({ name: skill.name, staged, stagedVersion, destination: skill.path, expectedVersion: version, expectedMetadata: metadata });
         changes.push({ name: skill.name, destination: skill.path, enabled: skill.enabled,
           files: entries.filter((entry) => entry.kind === "file").map((entry) => entry.path), action: "replace", review: "" });
       }
-      internal.cliLock = { ...tracking, content: lockText };
+      internal.cliLocks = await prepareTrackingPublication(approved, internal.imports, tracking, lockText, suspendedNames);
     }
     const source = selected.length === 1 ? selected[0].skill.lockEntry!.sourceUrl : "multiple sources";
     const prepared: PreparedSkillChange = { kind: "update", skillsDir: approved.path, source, changes, failed, workspace };
@@ -541,15 +702,20 @@ export async function applyPreparedChange(change: PreparedSkillChange): Promise<
   const applied: string[] = [];
   try {
     await withSkillsLock(item.root, async () => {
-      if (item.cliLock) {
-        const current = await snapshotCliLock(item.cliLock.snapshot.path);
-        if (!isDeepStrictEqual(current, item.cliLock.snapshot)) throw new Error("The skills CLI lock changed since preparation.");
-        if (item.cliLock.inherited
-          && !isDeepStrictEqual(await snapshotCliLock(item.cliLock.inherited.path), item.cliLock.inherited)) {
+      const globalPath = globalCliLockPath();
+      await withCliLocks([globalPath, ...(item.cliLocks ?? []).map(({ snapshot }) => snapshot.path)], async () => {
+      for (const publication of item.cliLocks ?? []) {
+        const current = await snapshotCliLock(publication.snapshot.path);
+        if (!isDeepStrictEqual(current, publication.snapshot)) throw new Error("The skills CLI lock changed since preparation.");
+        if (publication.inherited
+          && !isDeepStrictEqual(await snapshotCliLock(publication.inherited.path), publication.inherited)) {
           throw new Error("The inherited skills CLI lock changed since preparation.");
         }
       }
       for (const entry of item.imports) {
+        if (entry.expectedMetadata !== undefined && await readManagedMetadata(item.root.path, entry.name, item.root) !== entry.expectedMetadata) {
+          throw new Error(`Saved source metadata changed after preparation: ${entry.name}`);
+        }
         if (await fingerprintTree(entry.staged) !== entry.stagedVersion) throw new Error(`Staged skill changed after review: ${entry.name}`);
         if (entry.expectedVersion !== undefined) {
           if (await fingerprintSkill(item.root, entry.name, entry.destination) !== entry.expectedVersion) throw new Error(`Existing skill changed after review: ${entry.destination}`);
@@ -557,14 +723,20 @@ export async function applyPreparedChange(change: PreparedSkillChange): Promise<
           throw new Error(`Destination already exists: ${entry.destination}`);
         }
       }
+      // No-op global plans remain read guards, but cannot grant recovery write
+      // authority. Preserve host bytes instead of journaling formatting changes.
+      const noOpGlobal = item.cliLocks?.findIndex(({ snapshot, content }) => snapshot.path === globalPath
+        && isDeepStrictEqual(parseCliSnapshot(snapshot).skills, parseCliLock(content).skills)) ?? -1;
+      const publications = noOpGlobal < 0 ? item.cliLocks : item.cliLocks!.filter((_, index) => index !== noOpGlobal);
       for (const entry of item.imports) {
         await importSkill(item.root, entry.name, entry.staged, {
           replace: entry.expectedVersion !== undefined, expectedPath: entry.expectedVersion === undefined ? undefined : entry.destination,
           expectedVersion: entry.expectedVersion, expectedStagedVersion: entry.stagedVersion, metadata: entry.metadata,
+          cliLocks: entry === item.imports.at(-1) ? publications : undefined,
         });
         applied.push(entry.destination);
       }
-      if (item.cliLock) await publishCliLock(item.cliLock.snapshot, item.cliLock.content);
+      });
     });
   } catch (error) { failure = error; }
   try {

@@ -280,12 +280,13 @@ describe("skills CLI updates", () => {
     await expect(lstat(path.join(root.path, "example"))).rejects.toMatchObject({ code: "ENOENT" });
     expect(await readFile(lock, "utf8")).toBe(lockBytes);
     const updatedLock = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
-    expect(updatedLock.skills.example.skillFolderHash).not.toBe(entry.skillFolderHash);
-    expect(updatedLock.skills.example.installMode).toBe("copy");
+    expect(updatedLock.skills).not.toHaveProperty("example");
     expect(updatedLock.skills.unrelated).toEqual(unrelated);
     expect(updatedLock.dismissed).toEqual({ welcome: true });
     const [rescanned] = await scanSkills(root.path);
-    expect(rescanned.lockEntry).toEqual(updatedLock.skills.example);
+    expect(rescanned.lockEntry?.skillFolderHash).not.toBe(entry.skillFolderHash);
+    expect(rescanned.lockEntry).toMatchObject({ installMode: "copy" });
+    expect(rescanned.recordedSource).toEqual(rescanned.lockEntry);
     const check = await checkForUpdates([rescanned]);
     expect(check.updated).toEqual([]);
     expect(check.unavailable).toEqual([]);
@@ -340,7 +341,8 @@ describe("skills CLI updates", () => {
     expect(await readFile(lock, "utf8")).toBe(JSON.stringify(original));
     const updated = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
     expect(updated.skills.broken).toEqual(broken);
-    expect(updated.skills.example.skillFolderHash).not.toBe(entry.skillFolderHash);
+    expect(updated.skills).not.toHaveProperty("example");
+    expect((await scanSkills(root.path)).find((item) => item.name === "example")?.lockEntry?.skillFolderHash).not.toBe(entry.skillFolderHash);
   }, 120_000);
 
   it.each(["source", "lock", "destination"])("refuses a changed %s without publishing an unsafe update", async (changed) => {
@@ -371,12 +373,13 @@ describe("skills CLI updates", () => {
     const { url } = await gitRemote(base);
     const [skill] = await scanSkills(root.path);
     const prepared = await prepareReplacement(root, skill, `${url}#release`);
+    const generated = JSON.parse(await readFile(path.join(prepared.workspace, "state", "skills", ".skill-lock.json"), "utf8"));
     await applyPreparedChange(prepared);
     expect(await readFile(path.join(target, "SKILL.md"), "utf8")).toContain("wrong release branch");
     await expect(lstat(lock)).rejects.toMatchObject({ code: "ENOENT" });
     const cliLock = JSON.parse(await readFile(await cliLockPath(root.path), "utf8"));
-    expect(cliLock.skills.example).toMatchObject({ sourceType: "git", sourceUrl: url, ref: "release" });
-    expect((await scanSkills(root.path))[0].lockEntry).toEqual(cliLock.skills.example);
+    expect(cliLock.skills).not.toHaveProperty("example");
+    expect((await scanSkills(root.path))[0].lockEntry).toEqual(generated.skills.example);
   }, 120_000);
 
   it.each(["", "{broken"])("refuses a corrupt existing CLI lock before contacting a remote", async (corrupt) => {
@@ -514,7 +517,8 @@ describe("skills CLI updates", () => {
     await applyPreparedChange(prepared);
 
     const publication = agent === ".agents" ? globalLock : path.join(skills, ".skills-manager", "skills", ".skill-lock.json");
-    expect(await readFile(publication, "utf8")).toBe(generated);
+    expect(JSON.parse(await readFile(publication, "utf8")).skills).not.toHaveProperty("example");
+    if (agent === ".agents") expect(await readFile(globalLock, "utf8")).toBe(legacy);
     expect((await scanSkills(skills))[0].lockEntry).toEqual(JSON.parse(generated).skills.example);
     expect(await readFile(parentLock, "utf8")).toBe(legacy);
     expect(await readFile(lock, "utf8")).toBe("external lock");

@@ -1,6 +1,6 @@
 {
   "name": "skills-manager",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "private": true,
   "license": "MIT",
   "engines": {
@@ -26,6 +26,7 @@
     "dist/actions/appUpdateWorker.js",
     "dist/actions/boundary.js",
     "dist/actions/checkUpdates.js",
+    "dist/actions/cliDirectories.js",
     "dist/actions/collection.js",
     "dist/actions/git.js",
     "dist/actions/gitBoundary.js",
