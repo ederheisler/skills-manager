@@ -64,6 +64,14 @@ The launcher downloads the project and builds it locally. To use only one folder
 - A terminal. A Nerd Font is not required.
 - macOS or Linux with glibc, on arm64 or x86_64. Windows and Linux with musl are not supported.
 
+### Why Node.js 24 is not supported
+
+OpenTUI calls its native terminal library through `node:ffi`. Node.js [introduced this API in 26.1.0](https://nodejs.org/docs/latest-v26.x/api/ffi.html), so Node.js 24 cannot run the current Node backend. Lowering the version check does not supply the missing API.
+
+OpenTUI 0.5.11 declares Node.js 26.4.0 or later. The application's current supported range is stricter: `>=26.13.0 <27`.
+
+OpenTUI also supports Bun, a separate JavaScript runtime. However, skills-manager does not provide a Bun launcher or verified Bun compatibility. Running `npx` with Node.js 24 does not automatically switch the app to Bun.
+
 Before installation or launch, make sure that `node --version` reports a supported version in the same terminal. Unsupported versions stop before the app's build or terminal startup. Switch Node versions and rerun the original command.
 
 Once built, local browsing needs Node, a terminal, and a supported operating system. It does not need Git or a global `skills` CLI. Remote preparation on Linux needs Bubblewrap and the required kernel permissions. Optional in-app Git actions need Git 2.48 or later. See the [security policy](https://github.com/ederheisler/skills-manager/blob/main/SECURITY.md) for details.
