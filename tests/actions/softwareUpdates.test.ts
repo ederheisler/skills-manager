@@ -25,7 +25,7 @@ async function fixture() {
   return { base, skills, config, cache };
 }
 
-function service(skills: string, onChange?: () => void): SoftwareUpdateService {
+function service(skills: string | readonly string[], onChange?: () => void): SoftwareUpdateService {
   const value = new SoftwareUpdateService(skills, { onChange });
   services.push(value);
   return value;
@@ -430,6 +430,32 @@ describe("software update consent and checks", () => {
     expect(overlapping.preferences.app).toBe(false);
     expect(overlapping.errors.length).toBeGreaterThan(0);
     await expect(lstat(path.join(skills, "skills-manager"))).rejects.toMatchObject({ code: "ENOENT" });
+  }, 15_000);
+
+  it("protects hidden collection roots from both config and cache writes", async () => {
+    const { base, skills, config } = await fixture();
+    const hidden = path.join(base, "hidden-claude-skills");
+    await mkdir(hidden);
+    await writeFile(path.join(hidden, "SKILL.md"), "# Preserve hidden skill\n");
+    const fetch = vi.fn(async () => registryResponse("999.0.0"));
+    vi.stubGlobal("fetch", fetch);
+    vi.stubEnv("XDG_CONFIG_HOME", hidden);
+    const badConfig = service([skills, hidden]);
+    await badConfig.start();
+    await badConfig.setAutomatic("app", true);
+    expect(badConfig.preferences.app).toBe(false);
+    expect(badConfig.errors.length).toBeGreaterThan(0);
+    await badConfig.dispose();
+    vi.stubEnv("XDG_CONFIG_HOME", config);
+    vi.stubEnv("XDG_CACHE_HOME", hidden);
+    const badCache = service([skills, hidden]);
+    await badCache.start();
+    await badCache.setAutomatic("app", true);
+    expect(badCache.preferences.app).toBe(false);
+    expect(badCache.errors.length).toBeGreaterThan(0);
+    expect(fetch).not.toHaveBeenCalled();
+    expect(await readFile(path.join(hidden, "SKILL.md"), "utf8")).toBe("# Preserve hidden skill\n");
+    await expect(lstat(path.join(hidden, "skills-manager"))).rejects.toMatchObject({ code: "ENOENT" });
   }, 15_000);
 
   it("rejects config and cache destinations redirected into a skills root by an ancestor symlink", async () => {

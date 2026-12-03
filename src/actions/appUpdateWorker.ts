@@ -11,7 +11,11 @@ type HandledSignal = "SIGINT" | "SIGTERM" | "SIGHUP";
 type ChildResult = { code: number | null; signal: NodeJS.Signals | null };
 type ActiveChild = { child: ChildProcess; force?: NodeJS.Timeout };
 
-const [workspace = "", npmExecutable = "", target = "", revision = "", skillsDir = "", prefix = "", mode = ""] = process.argv.slice(2);
+const [
+  workspace = "", npmExecutable = "", target = "", revision = "", skillsDir = "", prefix = "", mode = "",
+  collectionOption = "",
+] = process.argv.slice(2);
+const useSavedCollection = collectionOption === "--use-saved-collection";
 const registry = process.env.SKILLS_MANAGER_UPDATE_REGISTRY;
 const device = process.env.SKILLS_MANAGER_UPDATE_DEVICE;
 const inode = process.env.SKILLS_MANAGER_UPDATE_INODE;
@@ -77,9 +81,9 @@ function recoveryCommand(): string {
     return `'${value.replace(/'/g, `'"'"'`)}'`;
   };
   const binArg = argument(path.join(prefix, "bin", "skills-manager"), "SM_BIN");
-  const skillsArg = argument(skillsDir, "SM_SKILLS_DIR");
+  const skillsOption = useSavedCollection ? "" : ` --skills-dir ${argument(skillsDir, "SM_SKILLS_DIR")}`;
   const appRevision = revision === "main" || /^[0-9a-f]{40}$/i.test(revision) ? revision : "main";
-  const command = `npx --yes github:ederheisler/skills-manager#${appRevision} --skills-dir ${skillsArg}\nAfter installation, start the app with:\n${binArg} --skills-dir ${skillsArg}`;
+  const command = `npx --yes github:ederheisler/skills-manager#${appRevision}${skillsOption}\nAfter installation, start the app with:\n${binArg}${skillsOption}`;
   return assignments.length ? `${assignments.join("; ")}; ${command}` : command;
 }
 
@@ -388,7 +392,9 @@ async function main(): Promise<void> {
     phase = "Restarting skills-manager";
     await report("Done. Restarting skills-manager…\n");
     if (typeof process.execve !== "function") throw new Error("Process replacement is unavailable");
-    process.execve(process.execPath, [process.execPath, executable, "--skills-dir", skillsDir], process.env);
+    process.execve(process.execPath, [
+      process.execPath, executable, ...(useSavedCollection ? [] : ["--skills-dir", skillsDir]),
+    ], process.env);
     throw new Error("Process replacement returned unexpectedly");
   } catch (error) {
     reason = safeOutput(error instanceof Error ? error.message : String(error)).replace(/\s+/g, " ").trim();

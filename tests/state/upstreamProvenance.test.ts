@@ -116,6 +116,24 @@ describe("external upstream lock claims", () => {
     expect((await scanSkills(skills))[0].lockEntry).toEqual(entry);
   });
 
+  it.each([".agents", ".claude"])("adopts the existing %s parent lock in place without creating controlled state", async (agent) => {
+    const { base, staged, entry } = await fixture();
+    const home = path.join(base, "home");
+    const skills = path.join(home, agent, "skills");
+    await mkdir(skills, { recursive: true });
+    await cp(staged, path.join(skills, "example"), { recursive: true });
+    const lock = path.join(home, agent, ".skill-lock.json");
+    const bytes = JSON.stringify({ version: 3, skills: { example: entry }, dismissed: { welcome: true } });
+    await writeFile(lock, bytes);
+    vi.stubEnv("HOME", home);
+    vi.stubEnv("XDG_STATE_HOME", "");
+
+    expect(await readInstalledSource(skills, path.join(skills, "example"), "example")).toEqual(entry);
+    expect((await scanSkills(skills))[0].lockEntry).toEqual(entry);
+    expect(await readFile(lock, "utf8")).toBe(bytes);
+    await expect(lstat(path.join(skills, ".skills-manager"))).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("rejects malformed, incompatible, oversized and structurally invalid parent locks", async () => {
     const { base, skills, staged, entry } = await fixture();
     const target = path.join(skills, "example");

@@ -17,6 +17,7 @@ import { SoftwareUpdateService } from "../src/actions/softwareUpdates.js";
 import * as appUpdateHandoff from "../src/actions/appUpdateHandoff.js";
 import * as appBuild from "../src/state/appBuild.js";
 import { selectSkillsDirectoryInTui, SkillsManagerTui, type ApplicationUpdateHandoff } from "../src/tui.js";
+import { saveSkillsCollection, selectSavedSkillsCollection, type SkillsCollection } from "../src/onboarding.js";
 
 const execFileAsync = promisify(execFile);
 const roots: string[] = [];
@@ -92,6 +93,23 @@ async function fixture(directoryName = "chosen-skills"): Promise<{ home: string;
   return { home, skillsDir };
 }
 
+async function collectionFixture(): Promise<{ home: string; left: string; right: string; collection: SkillsCollection }> {
+  const { home, skillsDir: left } = await fixture();
+  const right = path.join(home, ".claude", "skills");
+  await mkdir(path.join(right, "alpha"), { recursive: true });
+  await writeFile(path.join(right, "alpha", "SKILL.md"), "---\nname: alpha\n---\n\n# Claude body\n");
+  return {
+    home, left, right,
+    collection: {
+      roots: [
+        { label: "Universal", selectedPath: left, root: await approveSkillsRoot(left), visible: true },
+        { label: "Claude Code", selectedPath: right, root: await approveSkillsRoot(right), visible: true },
+      ],
+      defaultInstallRoot: right, explicitOverride: false, home,
+    },
+  };
+}
+
 async function savedSourceFixture(skillsDir: string, name = "alpha") {
   const skill = path.join(skillsDir, name);
   const metadata = path.join(skillsDir, ".skills-manager", "metadata");
@@ -163,24 +181,277 @@ afterEach(async () => {
 // CI, valid Git cases took 6–13 s and the long commit preview took 31 s; the
 // default 5 s unit-test budget is too short for an entire workflow.
 describe("SkillsManagerTui", { timeout: 30_000 }, () => {
+  it("keeps same-name collection entries separate and toggles or removes only the selected root", async () => {
+    const { left, right, collection } = await collectionFixture();
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("/alpha");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("filter: alpha (Esc to clear) · directories: 2/2"));
+    const header = setup.captureCharFrame().split("\n")[0]!;
+    expect(header).toContain("filter: alpha (Esc to clear) · directories: 2/2");
+    expect(header).not.toMatch(/s cope|e nabled|f ilter|d irectories/);
+    expect(setup.captureCharFrame()).toContain("alpha [Universal]");
+    await setup.mockInput.typeText("j");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Claude body"));
+    await setup.mockInput.typeText(" ");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Disable skill"));
+    expect(confirmationText(setup.captureCharFrame(), "Disable skill")).toContain(path.join(right, ".disabled_skills", "alpha"));
+    await setup.mockInput.typeText("y");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Disabled alpha."));
+    expect(await exists(path.join(right, "alpha"))).toBe(false);
+    expect(await readFile(path.join(left, "alpha", "SKILL.md"), "utf8")).toContain("Alpha body");
+    await setup.mockInput.typeText("d");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Remove skill"));
+    expect(confirmationText(setup.captureCharFrame(), "Remove skill")).toContain(path.join(right, ".disabled_skills", "alpha"));
+    await setup.mockInput.typeText("y");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Removed alpha."));
+    expect(await exists(path.join(right, ".disabled_skills", "alpha"))).toBe(false);
+    expect(await readFile(path.join(left, "alpha", "SKILL.md"), "utf8")).toContain("Alpha body");
+  });
+
+  it("keeps root-qualified update results for duplicate names and continues after a root failure", async () => {
+    const { left, right, collection } = await collectionFixture();
+    await savedSourceFixture(left);
+    await savedSourceFixture(right);
+    vi.spyOn(skillUpdateChecks, "checkForUpdates").mockResolvedValue({ updated: [], unavailable: [] });
+    const prepare = vi.spyOn(skillUpdates, "prepareUpdates").mockImplementation(async (root, skills) => ({
+      kind: "update", skillsDir: root.path, source: "example/project", workspace: path.join(root.path, "unused-workspace"),
+      changes: root.path === left ? [{
+        name: "alpha", destination: path.join(left, "alpha"), enabled: true,
+        files: ["SKILL.md"], action: "replace", review: "CLI output",
+      }] : [],
+      failed: root.path === right ? skills.map((skill) => ({ id: skill.id, name: skill.name, reason: "Claude source denied" })) : [],
+    }));
+    vi.spyOn(skillInstaller, "applyPreparedChange").mockImplementation(async (change) => {
+      await writeFile(path.join(change.skillsDir, "alpha", "SKILL.md"), "---\nname: alpha\n---\n\n# Updated Universal body\n");
+    });
+    vi.spyOn(skillInstaller, "discardPreparedChange").mockResolvedValue(undefined);
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("ju");
+    await setup.waitFor(() => setup.captureCharFrame().includes("0 updated · 1 failed. Select a skill for details."));
+    expect(prepare).toHaveBeenCalledTimes(1);
+    expect(prepare.mock.calls[0]![0].path).toBe(right);
+    await setup.mockInput.typeText("k");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Alpha body"));
+    expect(setup.captureCharFrame()).not.toContain("Update failed for alpha");
+    await setup.mockInput.typeText("p");
+    await setup.waitFor(() => setup.captureCharFrame().includes("1 updated · 1 failed"));
+    expect(prepare.mock.calls.slice(1).map(([root]) => root.path)).toEqual([left, right]);
+    expect(setup.captureCharFrame()).toContain("Updated alpha.");
+    expect(await readFile(path.join(right, "alpha", "SKILL.md"), "utf8")).toContain("Claude body");
+    await setup.mockInput.typeText("j");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Update failed for alpha: Claude source denied"));
+    expect(setup.captureCharFrame()).not.toContain("Review prepared skill changes");
+  });
+
+  it("uses a hidden default install root and reports explicit multi-destination partial failure", async () => {
+    const { left, right, collection } = await collectionFixture();
+    collection.roots[1]!.visible = false;
+    vi.spyOn(skillSearch, "findSkills").mockResolvedValue([{
+      identifier: "example/project@web", repository: "example/project", skill: "web", installs: "42",
+    }]);
+    const prepare = vi.spyOn(skillInstaller, "prepareAdd").mockImplementation(async (root) => ({
+      kind: "add", skillsDir: root.path, source: "example/project@web", workspace: path.join(root.path, "unused-workspace"),
+      changes: [{ name: "web", destination: path.join(root.path, "web"), enabled: true, files: ["SKILL.md"], action: "install", review: "CLI web content" }],
+    }));
+    vi.spyOn(skillInstaller, "discardPreparedChange").mockResolvedValue(undefined);
+    vi.spyOn(skillInstaller, "applyPreparedChange").mockImplementation(async (change) => {
+      if (change.skillsDir === right) throw new Error("Claude destination denied");
+      await mkdir(path.join(change.skillsDir, "web"));
+      await writeFile(path.join(change.skillsDir, "web", "SKILL.md"), "# Installed web\n");
+    });
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    expect(setup.captureCharFrame()).not.toContain("alpha [Claude Code]");
+    await setup.mockInput.typeText("aweb");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("example/project@web"));
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("Review prepared skill changes"));
+    expect(prepare.mock.calls.map(([root]) => root.path)).toEqual([right]);
+    const review = confirmationText(setup.captureCharFrame(), "Review prepared skill changes");
+    expect(review).toContain(`Install to: Claude Code · "${right}" (hidden from browse)`);
+    expect(review).not.toContain(`Install to: Universal`);
+    await setup.mockInput.typeText("c");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Install destinations"));
+    expect(setup.captureCharFrame()).toContain("[x] Claude Code");
+    setup.mockInput.pressArrow("up");
+    await setup.mockInput.typeText(" ");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => prepare.mock.calls.length === 3 && setup.captureCharFrame().includes("Review prepared skill changes"));
+    expect(prepare.mock.calls.slice(1).map(([root]) => root.path)).toEqual([left, right]);
+    await setup.mockInput.typeText("y");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Install results"));
+    const results = confirmationText(setup.captureCharFrame(), "Install results");
+    expect(results).toContain("1/2 destinations applied");
+    const normalized = results.replace(/\s+/g, "");
+    expect(normalized).toContain(`${JSON.stringify(left)}:applied`);
+    expect(normalized).toContain(`${JSON.stringify(right)}:uncertain:Claudedestinationdenied`);
+    expect(await readFile(path.join(left, "web", "SKILL.md"), "utf8")).toContain("Installed web");
+    expect(await exists(path.join(right, "web"))).toBe(false);
+  });
+
+  it("keeps collection visibility independent from the saved default and edits both in settings", async () => {
+    const { home, left, right, collection } = await collectionFixture();
+    await saveSkillsCollection(collection);
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("w");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Skills folders"));
+    await setup.mockInput.typeText("2");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Claude Code") && setup.captureCharFrame().includes("Remove"));
+    await setup.mockInput.typeText("1");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Save"));
+    await setup.mockInput.typeText("s");
+    await setup.waitFor(() => setup.captureCharFrame().includes("directories: 1/2"));
+    const noPrompts = { async ask(): Promise<never> { throw new Error("Saved collection unexpectedly requested onboarding"); }, write() {} };
+    const saved = await selectSavedSkillsCollection(noPrompts, { home });
+    expect(saved!.collection.defaultInstallRoot).toBe(right);
+    expect(saved!.collection.roots.find((entry) => entry.root.path === right)!.visible).toBe(false);
+    await setup.mockInput.typeText("w");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Skills folders"));
+    await setup.mockInput.typeText("d");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Default install"));
+    await setup.mockInput.typeText("1");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Save"));
+    await setup.mockInput.typeText("s");
+    await setup.waitFor(() => setup.captureCharFrame().includes("directories: 1/2"));
+    const changed = await selectSavedSkillsCollection(noPrompts, { home });
+    expect(changed!.collection.defaultInstallRoot).toBe(left);
+    expect(changed!.collection.roots.find((entry) => entry.root.path === right)!.visible).toBe(false);
+  });
+
+  it("can choose an available install destination before preparing an unavailable saved default", async () => {
+    const { left, right, collection } = await collectionFixture();
+    await rm(right, { recursive: true });
+    collection.roots[1]!.root = { path: right, identity: null };
+    vi.spyOn(skillSearch, "findSkills").mockResolvedValue([{
+      identifier: "example/project@web", repository: "example/project", skill: "web", installs: "42",
+    }]);
+    const prepare = vi.spyOn(skillInstaller, "prepareAdd").mockImplementation(async (root) => ({
+      kind: "add", skillsDir: root.path, source: "example/project@web", workspace: path.join(root.path, "unused-workspace"),
+      changes: [{ name: "web", destination: path.join(root.path, "web"), enabled: true, files: ["SKILL.md"], action: "install", review: "# Web content" }],
+    }));
+    vi.spyOn(skillInstaller, "discardPreparedChange").mockResolvedValue(undefined);
+    const apply = vi.spyOn(skillInstaller, "applyPreparedChange");
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("aweb");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("c destinations"));
+    await setup.mockInput.typeText("c");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Install destinations"));
+    expect(prepare).not.toHaveBeenCalled();
+    setup.mockInput.pressArrow("up");
+    await setup.mockInput.typeText(" ");
+    setup.mockInput.pressArrow("down");
+    await setup.mockInput.typeText(" ");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("Review prepared skill changes"));
+    expect(prepare.mock.calls.map(([root]) => root.path)).toEqual([left]);
+    expect(confirmationText(setup.captureCharFrame(), "Review prepared skill changes")).toContain(`Install to: Universal · "${left}"`);
+    expect(apply).not.toHaveBeenCalled();
+    expect(await exists(right)).toBe(false);
+    expect(await exists(path.join(left, "web"))).toBe(false);
+    setup.mockInput.pressEscape();
+    await setup.waitFor(() => !setup.captureCharFrame().includes("Review prepared skill changes"));
+  });
+
+  it("opens Git only for the selected collection root without combining repository content", async () => {
+    const { left, right, collection } = await collectionFixture();
+    await initGit(left);
+    await initGit(right);
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("j");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Claude body"));
+    await setup.mockInput.typeText("g");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Git · leaf"));
+    const frame = setup.captureCharFrame();
+    expect(frame.split("\n")[0]).toContain("directory: Claude Code");
+    expect(frame).toContain(right);
+    expect(frame).toContain("Claude body");
+    expect(frame).not.toContain("Alpha body");
+    expect(frame).not.toContain(left);
+  });
+
+  it("does not treat another configured folder as permission to follow a selected skill link", async () => {
+    const { left, right, collection } = await collectionFixture();
+    const link = path.join(left, "linked-claude");
+    await symlink(path.join(right, "alpha"), link);
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.mockInput.typeText("/linked-claude");
+    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("filter: linked-claude"));
+    await setup.mockInput.typeText("d");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Remove skill"));
+    expect(confirmationText(setup.captureCharFrame(), "Remove skill")).toContain(link);
+    await setup.mockInput.typeText("y");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Removed linked-claude."));
+    expect(await exists(link)).toBe(false);
+    expect(await readFile(path.join(right, "alpha", "SKILL.md"), "utf8")).toContain("Claude body");
+  });
+
+  it("continues browsing healthy folders when another collection root no longer matches its approval", async () => {
+    const { collection } = await collectionFixture();
+    collection.roots[1]!.root = {
+      path: collection.roots[1]!.root.path, identity: "0".repeat(64),
+    };
+    const setup = await createTestRenderer({ width: 200, height: 34 });
+    await createTrackedTui(setup.renderer, collection).start();
+    await setup.waitFor(() => setup.captureCharFrame().includes("alpha [Universal]") && setup.captureCharFrame().includes("Cannot scan Claude Code ("));
+    const frame = setup.captureCharFrame();
+    expect(frame).toContain("alpha [Universal]");
+    expect(frame).toContain("Alpha body");
+    expect(frame).toContain("Cannot scan Claude Code (");
+    expect(frame).toContain("Selected directory changed since approval");
+    expect(frame).not.toContain("alpha [Claude Code]");
+  });
+
+  it.each([[80, 24], [120, 32]])("preserves existing browse geometry and right-hand controls with a collection at %ix%i", async (width, height) => {
+    const { left, collection } = await collectionFixture();
+    const single = await createTestRenderer({ width, height });
+    await createTrackedTui(single.renderer, await approveSkillsRoot(left)).start();
+    await single.waitFor(() => single.captureCharFrame().includes("Alpha body"));
+    const combined = await createTestRenderer({ width, height });
+    await createTrackedTui(combined.renderer, collection).start();
+    await combined.waitFor(() => combined.captureCharFrame().includes("Alpha body"));
+    const original = single.captureCharFrame().split("\n");
+    const frame = combined.captureCharFrame().split("\n");
+    const corners = (rows: string[]) => rows.slice(1, -3).map((row) =>
+      [...row].flatMap((character, index) => "┌┐└┘".includes(character) ? [index] : []));
+    expect(corners(frame)).toEqual(corners(original));
+    expect(frame[height - 3]!.indexOf("x app updates · ? help")).toBe(original[height - 3]!.indexOf("x app updates · ? help"));
+    expect(frame[0]).toContain("scope: All · enabled: all · directories: 2/2");
+    expect(frame[0]).not.toMatch(/s cope|e nabled|d irectories/);
+  });
+
   it.each([[80, 24], [120, 32]])("keeps onboarding choices and path input together at %ix%i", async (width, height) => {
     const { home } = await fixture();
     const setup = await createTestRenderer({ width, height });
     const selection = selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home });
-    await setup.waitFor(() => setup.captureCharFrame().includes("Choose another directory"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Choose folders (custom)"));
     const menu = setup.captureCharFrame().split("\n");
-    expect(menu.findIndex((line) => line.includes("1  ~/.agents/skills (default)"))).toBeLessThan(5);
+    expect(menu.findIndex((line) => line.includes("1  Universal: ~/.agents/skills"))).toBeLessThan(5);
     expect(menu.join("\n")).not.toMatch(/Choose \[|q to cancel|Known directories/);
     const selected = setup.captureSpans().lines.find((line) => line.spans.some((span) => span.text.includes("~/.agents/skills")));
     expect(selected?.spans.some((span) => span.bg.equals(RGBA.fromHex("#494D64")))).toBe(true);
-    setup.mockInput.pressTab();
-    setup.mockInput.pressEnter();
+    await setup.mockInput.typeText("4");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Add folder"));
+    await setup.mockInput.typeText("a");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Add skills folder"));
+    await setup.mockInput.typeText("3");
     await setup.waitFor(() => setup.captureCharFrame().includes("Skills directory path"));
     const custom = setup.captureCharFrame().split("\n");
     expect(custom.findIndex((line) => line.includes("Enter a directory path"))).toBeLessThan(6);
     expect(custom.join("\n")).not.toMatch(/Known directories|Codex \/ Cursor|Universal installer|Choose \[/);
     setup.mockInput.pressEnter();
-    await setup.waitFor(() => setup.captureCharFrame().includes("Choose another directory"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Add skills folder"));
+    setup.mockInput.pressEscape();
+    await setup.waitFor(() => setup.captureCharFrame().includes("Save folders"));
     setup.mockInput.pressEscape();
     expect(await selection).toBeNull();
   });
@@ -205,12 +476,17 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const { home, skillsDir } = await fixture();
     const setup = await createTestRenderer({ width: 100, height: 24 });
     const selection = selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home });
-    await setup.waitFor(() => setup.captureCharFrame().includes("Choose another directory"));
-    setup.mockInput.pressArrow("down");
-    setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("Choose folders (custom)"));
+    await setup.mockInput.typeText("4");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Add folder"));
+    await setup.mockInput.typeText("a");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Add skills folder"));
+    await setup.mockInput.typeText("3");
     await setup.waitFor(() => setup.captureCharFrame().includes("Skills directory path"));
     await setup.mockInput.typeText(skillsDir);
     setup.mockInput.pressEnter();
+    await setup.waitFor(() => setup.captureCharFrame().includes("Save folders"));
+    await setup.mockInput.typeText("s");
     expect((await selection)?.root.path).toBe(skillsDir);
     expect((await selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home }))?.root.path).toBe(skillsDir);
     await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
@@ -221,7 +497,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const { home } = await fixture();
     const setup = await createTestRenderer({ width: 80, height: 20 });
     const selection = selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home });
-    await setup.waitFor(() => setup.captureCharFrame().includes("Choose another directory"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Choose folders (custom)"));
     setup.mockInput.pressEscape();
     expect(await selection).toBeNull();
     expect(await exists(path.join(home, ".agents", "skills"))).toBe(false);
@@ -232,7 +508,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const { home } = await fixture();
     const setup = await createTestRenderer({ width: 80, height: 24 });
     const selection = selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home });
-    await setup.waitFor(() => setup.captureCharFrame().includes("~/.agents/skills (default)"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Universal: ~/.agents/skills"));
     setup.mockInput.pressEnter();
     await setup.waitFor(() => setup.captureCharFrame().includes("Continue in read-only mode?"));
     setup.mockInput.pressArrow("down");
@@ -252,9 +528,15 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const { home } = await fixture();
     const setup = await createTestRenderer({ width: 160, height: 20 });
     const selection = selectSkillsDirectoryInTui(setup.renderer, {
-      home, currentSkillsDir: `${home}/current\n\u009b31m`,
+      home, currentCollection: {
+        roots: [{
+          label: "Untrusted", selectedPath: `${home}/current\n\u009b31m`,
+          root: { path: `${home}/current\n\u009b31m`, identity: null }, visible: true,
+        }],
+        defaultInstallRoot: `${home}/current\n\u009b31m`, explicitOverride: false, home,
+      },
     });
-    await setup.waitFor(() => setup.captureCharFrame().includes("Keep current"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Untrusted"));
     const frame = setup.captureCharFrame();
     expect(frame).toContain(String.raw`current\n\x9b31m`);
     expect(frame).not.toMatch(/[\x1b\x07\u009b]/);
@@ -266,14 +548,14 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const { home } = await fixture();
     const setup = await createTestRenderer({ width: 100, height: 24 });
     const selection = selectSkillsDirectoryInTui(setup.renderer, { home, cwd: home });
-    await setup.waitFor(() => setup.captureCharFrame().includes("~/.agents/skills (default)"));
+    await setup.waitFor(() => setup.captureCharFrame().includes("Universal: ~/.agents/skills"));
     setup.mockInput.pressEnter();
     await setup.waitFor(() => setup.captureCharFrame().includes("Continue in read-only mode?"));
     setup.mockInput.pressEnter();
     const chosen = await selection;
     expect(chosen?.root).toEqual({ path: path.join(home, ".agents", "skills"), identity: null });
-    await createTrackedTui(setup.renderer, chosen!.root).start();
-    await setup.waitFor(() => setup.captureCharFrame().includes("Directory not yet approved"));
+    await createTrackedTui(setup.renderer, chosen!.collection).start();
+    await setup.waitFor(() => setup.captureCharFrame().includes("directory not yet approved"));
     await setup.mockInput.typeText("g");
     await setup.waitFor(() => setup.captureCharFrame().includes("Working tree"));
     expect(setup.captureCharFrame()).not.toContain("Initialize Git");
@@ -296,9 +578,10 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const approved = selectSkillsDirectoryInTui(setup.renderer, { home, explicitSkillsDir: alias });
     await setup.waitFor(() => setup.captureCharFrame().includes("Manage this resolved target?"));
     await setup.mockInput.typeText("y");
-    expect((await approved)?.root.path).toBe(skillsDir);
-    const destroyed = selectSkillsDirectoryInTui(setup.renderer, { home, currentSkillsDir: skillsDir });
-    await setup.waitFor(() => setup.captureCharFrame().includes("Keep current"));
+    const approvedResult = await approved;
+    expect(approvedResult?.root.path).toBe(skillsDir);
+    const destroyed = selectSkillsDirectoryInTui(setup.renderer, { home, currentCollection: approvedResult!.collection });
+    await setup.waitFor(() => setup.captureCharFrame().includes("Save folders"));
     setup.renderer.destroy();
     expect(await destroyed).toBeNull();
   });
@@ -1388,6 +1671,33 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       setup.renderer.destroy();
       await app.shutdown();
     }
+  });
+
+  it("keeps a saved collection through app-update recovery instead of collapsing it to the selected folder", async () => {
+    const { home, left, right, collection } = await collectionFixture();
+    collection.roots[1]!.visible = false;
+    await saveSkillsCollection(collection);
+    vi.spyOn(appUpdateHandoff, "resolveGlobalUpdate").mockResolvedValue({ prefix: path.join(home, "global prefix"), mode: "install" });
+    const prepare = vi.spyOn(appUpdateHandoff, "prepareUpdateHandoff").mockResolvedValue({
+      workspace: home, helperPath: path.join(home, "helper"), args: [], env: {}, cleanup: async () => {},
+    });
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(new Response(null, { status: 503 }));
+    const setup = await createTestRenderer({ width: 180, height: 30 });
+    const app = createTrackedTui(setup.renderer, collection);
+    await app.start();
+    await setup.mockInput.typeText("x");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Application updates"));
+    await setup.mockInput.typeText("r");
+    await setup.waitFor(() => setup.captureCharFrame().includes("Update app and CLI"));
+    await setup.mockInput.typeText("y");
+    const handoff = await app.waitForExit();
+    expect(handoff?.recoveryCommand).toBe("npx --yes github:ederheisler/skills-manager#main");
+    expect(prepare.mock.calls[0]![0]).toMatchObject({ skillsDir: right, useSavedCollection: true });
+    expect(prepare.mock.calls[0]![0].excludedRoots).toEqual(expect.arrayContaining([left, right]));
+    const noPrompts = { async ask(): Promise<never> { throw new Error("Update replaced saved setup"); }, write() {} };
+    const restored = await selectSavedSkillsCollection(noPrompts, { home });
+    expect(restored!.collection.roots.map((entry) => [entry.root.path, entry.visible])).toEqual([[left, true], [right, false]]);
+    expect(restored!.collection.defaultInstallRoot).toBe(right);
   });
 
   it("does not offer an update when the global destination cannot be resolved", async () => {

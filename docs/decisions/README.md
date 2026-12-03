@@ -25,3 +25,4 @@ These records explain accepted decisions and their reasons. For current behavior
 - [Npx-first launch and agent guidance](2026-11-03-open-source-portability.md#npx-first-launch-and-agent-guidance).
 - [In-app onboarding and Git entry](2026-11-03-open-source-portability.md#in-app-onboarding-and-git-entry).
 - [In-process local safeguards](2026-11-03-open-source-portability.md#in-process-local-safeguards).
+- [Multiple skills folders](2026-11-03-open-source-portability.md#multiple-skills-folders).

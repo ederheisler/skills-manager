@@ -205,7 +205,7 @@ export async function listOrphanedReceipts(skillsDir: string): Promise<Array<{ n
   }
   return orphans;
 }
-/** Match the CLI's global lock only for the actual default installation. */
+/** Keep the default CLI state global and project custom installations into their own XDG state. */
 export async function cliLockPath(skillsDir: string): Promise<string> {
   const root = await realpath(skillsDir);
   const home = path.resolve(homedir());
@@ -215,9 +215,7 @@ export async function cliLockPath(skillsDir: string): Promise<string> {
     ? path.resolve(xdg, "skills", ".skill-lock.json")
     : path.join(home, ".agents", ".skill-lock.json");
   if (root === defaultRoot) return globalLock;
-  const selectedLock = path.join(path.dirname(root), ".skill-lock.json");
-  if (selectedLock === globalLock) throw new Error("This custom directory shares the default CLI lock; select a separate installation.");
-  return selectedLock;
+  return path.join(root, ".skills-manager", "skills", ".skill-lock.json");
 }
 
 
@@ -228,13 +226,25 @@ export async function readExternalClaim(skillsDir: string, skillPath: string, na
     await assertApprovedSkillsRoot(approved);
   }
   const selected = await selectedSkill(skillsDir, skillPath, name);
-  if (!selected || await realpath(path.dirname(path.resolve(skillsDir))) !== path.dirname(selected.root)) return null;
+  if (!selected) return null;
   const lockPath = await cliLockPath(selected.root);
   let text: string | null;
   try {
-    text = lockPath === path.join(path.dirname(selected.root), ".skill-lock.json")
-      ? await readParentSkillLock(selected.root, approved)
-      : (await snapshotCliLock(lockPath)).content || null;
+    if (lockPath === path.join(selected.root, ".skills-manager", "skills", ".skill-lock.json")) {
+      // Ownership and root identity must be checked before reading controlled state.
+      await readManagedMetadata(selected.root, ".cli-lock-probe", approved);
+      const scoped = await snapshotCliLock(lockPath);
+      if (scoped.identity !== "missing") text = scoped.content;
+      else {
+        if (await realpath(path.dirname(path.resolve(skillsDir))) !== path.dirname(selected.root)) return null;
+        text = await readParentSkillLock(selected.root, approved);
+      }
+    } else {
+      if (await realpath(path.dirname(path.resolve(skillsDir))) !== path.dirname(selected.root)) return null;
+      text = lockPath === path.join(path.dirname(selected.root), ".skill-lock.json")
+        ? await readParentSkillLock(selected.root, approved)
+        : (await snapshotCliLock(lockPath)).content || null;
+    }
   }
   catch (error) {
     if (isRecord(error) && error.code === "EFBIG") return null;

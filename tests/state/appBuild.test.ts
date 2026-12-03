@@ -49,15 +49,21 @@ async function productionBuildFixture(root: string): Promise<void> {
   for (const name of ["build.mjs", "check-package.mjs"]) {
     await cp(path.join(project, "scripts", name), path.join(root, "scripts", name));
   }
+  await cp(path.join(project, "src", "nodeRuntime.js"), path.join(root, "src", "nodeRuntime.js"));
   for (const name of ["tsconfig.json", "LICENSE", "THIRD_PARTY_NOTICES"]) {
     await cp(path.join(project, name), path.join(root, name));
   }
   await symlink(path.join(project, "node_modules"), path.join(root, "node_modules"), "dir");
+  const manifest = JSON.parse(await readFile(path.join(project, "package.json"), "utf8"));
   await writeFile(path.join(root, "package.json"), JSON.stringify({
     name: "identity-fixture",
     version,
     type: "module",
+    dependencies: manifest.dependencies,
+    overrides: manifest.overrides,
+    bundleDependencies: manifest.bundleDependencies,
     files: [
+      "dist/nodeRuntime.js",
       "dist/state/appBuild.js",
       "dist/state/buildIdentity.json",
       "LICENSE",
@@ -122,6 +128,35 @@ afterEach(async () => {
 });
 
 describe("application build identity", () => {
+  it("rejects Node 24 before build prerequisites or existing output are touched", async () => {
+    const root = await sandbox();
+    await mkdir(path.join(root, "scripts"));
+    await mkdir(path.join(root, "src"));
+    await mkdir(path.join(root, "dist", "state"), { recursive: true });
+    for (const name of ["build.mjs", "build-identity.mjs"]) {
+      await cp(path.join(project, "scripts", name), path.join(root, "scripts", name));
+    }
+    await cp(path.join(project, "src", "nodeRuntime.js"), path.join(root, "src", "nodeRuntime.js"));
+    await writeFile(path.join(root, "package.json"), '{"type":"module"}\n');
+    const identity = path.join(root, "dist", "state", "buildIdentity.json");
+    await writeFile(identity, "existing identity\n");
+    const program = 'Object.defineProperty(process.versions, "node", { value: "24.18.0" }); await import(process.argv[1]);';
+    let failure: { code?: number; stderr?: string } | undefined;
+    try {
+      await run(process.execPath, ["--input-type=module", "-e", program, pathToFileURL(path.join(root, "scripts", "build.mjs")).href], {
+        cwd: root, env: environment(root, true),
+      });
+    } catch (error) {
+      failure = error as typeof failure;
+    }
+    expect(failure?.code).toBe(1);
+    expect(failure?.stderr).toContain("Node.js >=26.13.0 <27 (found 24.18.0)");
+    expect(failure?.stderr).toContain("OpenTUI requires native FFI (node:ffi)");
+    expect(failure?.stderr).toContain("rerun the command");
+    expect(failure?.stderr).not.toContain("ERR_MODULE_NOT_FOUND");
+    expect(await readFile(identity, "utf8")).toBe("existing identity\n");
+  });
+
   it("records the exact checkout commit and tracked, staged, and untracked changes independently of cwd", async () => {
     const home = await sandbox();
     const root = path.join(home, "checkout");

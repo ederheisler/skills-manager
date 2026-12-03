@@ -1,22 +1,27 @@
 Third-party notices
 ===================
 
-The skills-manager package does not bundle node_modules. npm installs the
-following direct runtime dependencies separately, together with their own
-license files and their dependencies' notices. The versions listed are the
-versions in the tested dependency inventory:
+The skills-manager package bundles the upstream skills CLI and its runtime
+dependencies so the reviewed security fixes survive npm installation. Other
+direct runtime dependencies are installed separately by npm. The versions
+listed are the tested dependency inventory, not an upstream version allowlist:
 
 - @opentui/core 0.5.11 and its platform-specific native package: MIT
 - execa 9.6.1: MIT
-- skills 1.7.6: MIT
+- skills 1.10.0: MIT (bundled)
 - yaml 2.8.4: ISC
 
-The skills 1.7.6 package includes additional third-party material and its
-ThirdPartyNoticeText.txt contains the corresponding notices. OpenTUI native
-packages contain additional LICENSE-* files for their native components.
-These files are part of the respective dependency distributions and must be
-retained when redistributing them. Transitive dependencies carry their own
-licenses in their installed packages.
+The bundled backend also includes nostics 1.4.0 (MIT), tar 8.1.0
+(BlueOak-1.0.0), and yaml 2.9.1 (ISC). Their license files are retained in
+their package directories. The tar license is also available at
+https://blueoakcouncil.org/license/1.0.0.
+
+The skills 1.10.0 package includes additional third-party material. Its
+ThirdPartyNoticeText.txt and dist/THIRD-PARTY-LICENSES.md.gz retain those
+notices. OpenTUI native packages contain additional LICENSE-* files for
+their native components. These files are part of the respective dependency
+distributions and must be retained when redistributing them. Other
+transitive dependencies carry their own licenses in their installed packages.
 
 MIT-licensed direct dependencies
 --------------------------------

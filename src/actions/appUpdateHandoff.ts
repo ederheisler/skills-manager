@@ -346,6 +346,7 @@ async function privateWorkspace(prefix: string, excludedRoots: readonly string[]
 export async function prepareUpdateHandoff(options: {
   target: UpdateTarget;
   skillsDir: string;
+  useSavedCollection?: boolean;
   build: BuildIdentity;
   registry: string;
   installation: GlobalUpdateInstallation;
@@ -413,7 +414,10 @@ export async function prepareUpdateHandoff(options: {
     return {
       workspace,
       helperPath,
-      args: [workspace, npm, options.target, revision, skillsDir, installation.prefix, installation.mode],
+      args: [
+        workspace, npm, options.target, revision, skillsDir, installation.prefix, installation.mode,
+        ...(options.useSavedCollection ? ["--use-saved-collection"] : []),
+      ],
       env: {
         ...process.env,
         // This must be set before execve: the helper, npm, and the relaunched

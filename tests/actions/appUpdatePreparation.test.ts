@@ -346,6 +346,26 @@ describe("software update handoff preparation", () => {
     await expect(lstat(item.workspace)).rejects.toMatchObject({ code: "ENOENT" });
   });
 
+  it("prepares saved-collection restart while retaining selected and configured roots for safety", async () => {
+    const other = path.join(base, "other configured skills");
+    await mkdir(other);
+    process.env.TMPDIR = other;
+    const item = await prepareUpdateHandoff({
+      target: "cli", skillsDir: skills, useSavedCollection: true, build: cleanBuild,
+      registry: process.env.TEST_UPDATE_REGISTRY!, excludedRoots: [other], installation,
+    });
+    prepared.push(item);
+    expect(item.args).toEqual([
+      item.workspace, await realpath(path.join(base, "bin", "npm")), "cli", commit,
+      skills, prefix, "install", "--use-saved-collection",
+    ]);
+    expect(path.relative(skills, item.workspace)).toMatch(/^\.\./);
+    expect(path.relative(other, item.workspace)).toMatch(/^\.\./);
+    expect(await readdir(skills)).toEqual([]);
+    expect(await readdir(other)).toEqual([]);
+    await expect(lstat(marker)).rejects.toMatchObject({ code: "ENOENT" });
+  });
+
   it("passes the resolved selected root even if its original symlink changes", async () => {
     const link = path.join(base, "selected-link");
     const other = path.join(base, "other");

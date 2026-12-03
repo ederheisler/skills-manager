@@ -10,7 +10,9 @@ import { promisify, stripVTControlCharacters } from 'node:util';
 
 const exec = promisify(execFile);
 const args = process.argv.slice(2);
-assert.equal(args.length, 1, 'Usage: node scripts/release-smoke.mjs <absolute-installed-package-root>');
+const uiOnly = args[1] === '--ui-only';
+assert.ok(args.length === 1 || (args.length === 2 && uiOnly),
+  'Usage: node scripts/release-smoke.mjs <absolute-installed-package-root> [--ui-only]');
 assert.ok(path.isAbsolute(args[0]), 'Installed package root must be absolute');
 const installed = await realpath(args[0]);
 const manifest = JSON.parse(await readFile(path.join(installed, 'package.json'), 'utf8'));
@@ -128,6 +130,9 @@ async function inspectRefreshedSession(mode, startingCli) {
   return executable;
 }
 const startupPromptMarkers = [
+  'Skills folders',
+  'Choose folders (custom)',
+  'Default install folder',
   'Choose a skills directory.',
   'Choose [',
   '~/.agents/skills (default)',
@@ -149,6 +154,93 @@ function startupPrompts(text) {
   }).sort((a, b) => a.index - b.index).map(({ prompt }) => prompt);
 }
 
+async function collectionInTerminal() {
+  const universal = path.join(home, '.agents', 'skills');
+  const claude = path.join(home, '.claude', 'skills');
+  await put(path.join(universal, 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n\n# Universal PTY body\n');
+  await put(path.join(claude, 'alpha', 'SKILL.md'), '---\nname: alpha\n---\n\n# Claude PTY body\n');
+  await git(claude, 'init', '--initial-branch=fixture-main');
+  const before = await Promise.all([snapshot(universal), snapshot(claude)]);
+  const configFile = path.join(work, 'config', 'skills-manager', 'config.json');
+  await rm(configFile);
+  for (const onboarding of [true, false]) {
+    const terminal = new xterm.Terminal({ cols: 140, rows: 40, allowProposedApi: true });
+    const relay = fileURLToPath(new URL('./release-smoke-pty.py', import.meta.url));
+    const child = spawn('python3', [relay, ...(uiOnly ? [process.execPath, cli] : [cli])], { cwd: work, env: process.env, stdio: ['pipe', 'pipe', 'pipe'] });
+    let step = onboarding ? 0 : 13;
+    let transcript = '';
+    let lastScreen = '';
+    let stderr = '';
+    let failure;
+    let pending = Promise.resolve();
+    const send = (value) => { step += 1; child.stdin.write(value); };
+    child.stdin.on('error', () => {});
+    terminal.onData((data) => child.stdin.write(data));
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { stderr += chunk; });
+    child.on('error', (error) => { failure = error; });
+    const timer = setTimeout(() => {
+      failure = new Error(`Collection PTY timed out at step ${step}`);
+      child.kill('SIGTERM');
+    }, 30_000);
+    child.stdout.on('data', (chunk) => {
+      transcript += chunk;
+      pending = pending.then(async () => {
+        await new Promise((resolve) => terminal.write(chunk, resolve));
+        if (failure) return;
+        const buffer = terminal.buffer.active;
+        const screen = Array.from({ length: terminal.rows }, (_, row) =>
+          buffer.getLine(buffer.viewportY + row)?.translateToString(true) ?? '').join('\n');
+        lastScreen = screen;
+        const browse = screen.includes('x app updates') && !screen.includes('Application updates');
+        if (step === 0 && screen.includes('Choose folders (custom)')) send('3');
+        else if (step === 1 && screen.includes('Default install folder')) send('2');
+        else if (step === 2 && browse && screen.includes('directories: 2/2')
+          && screen.includes('alpha [Universal]') && screen.includes('alpha [Claude')) {
+          const header = screen.split('\n')[0];
+          assert.doesNotMatch(header, /s cope|e nabled|d irectories/);
+          console.log(`Collection PTY initial frame: ${header}`);
+          send('j');
+        } else if (step === 3 && browse && screen.includes('Claude PTY body')) send('g');
+        else if (step === 4 && screen.includes('Git · leaf') && screen.includes('directory: Claude Code')
+          && screen.includes(claude)) {
+          assert.ok(!screen.includes('Universal PTY body'), 'Git must not combine collection repositories');
+          send('\x1b');
+        } else if (step === 5 && browse && screen.includes('directories: 2/2')) send('w');
+        else if (step === 6 && screen.includes('Skills folders') && screen.includes('Save folders')) send('1');
+        else if (step === 7 && screen.includes('Hide folder')) send('1');
+        else if (step === 8 && screen.includes('Skills folders') && screen.includes('Universal [hidden]')) send('s');
+        else if (step === 9 && browse && screen.includes('directories: 1/2')) send('w');
+        else if (step === 10 && screen.includes('Skills folders') && screen.includes('Save folders')) send('d');
+        else if (step === 11 && screen.includes('Default install folder')) send('1');
+        else if (step === 12 && screen.includes('Skills folders') && screen.includes('Universal [hidden] [default install]')) send('s');
+        else if (step === 13 && browse && screen.includes('directories: 1/2') && screen.includes('Claude PTY body')
+          && screen.includes('Install to: Uni')) {
+          // Long root paths can clip the label at 140 columns. The saved canonical default is checked below.
+          if (!onboarding) assert.deepEqual(startupPrompts(stripVTControlCharacters(transcript)), [],
+            'Saved collection and hidden default must be reused without onboarding');
+          console.log(`Collection PTY ${onboarding ? 'settings' : 'reused'} frame: ${screen.split('\n')[0]}`);
+          send('q');
+        }
+      }).catch((error) => { failure = error; child.kill('SIGTERM'); });
+    });
+    const code = await new Promise((resolve) => child.on('close', resolve));
+    await pending;
+    clearTimeout(timer);
+    terminal.dispose();
+    if (failure) throw new Error(`${failure.message}\n${lastScreen}\n${stderr}`, { cause: failure });
+    assert.equal(code, 0, stderr);
+    assert.equal(step, 14, `Collection PTY exited before its workflow finished (${step})`);
+  }
+  const saved = JSON.parse(await readFile(configFile, 'utf8'));
+  assert.equal(saved.defaultInstallRoot, universal);
+  assert.deepEqual(saved.roots.map(({ canonicalRoot, visible }) => [canonicalRoot, visible]), [[universal, false], [claude, true]]);
+  assert.deepEqual(await Promise.all([snapshot(universal), snapshot(claude)]), before,
+    'Collection configuration and browsing must not move, link, or merge skill folders');
+  await missing(path.join(universal, '.git'));
+}
+
 async function browseInTerminal(skillsDir, {
   saved = false, refresh = false, onboarding = false, initializeGit = false, explicit = !saved && !onboarding,
   startingCli = cli, updateMode = 'install', expectedNotice, expectedCheckName, expectedCheckReason, updateSkill = false,
@@ -157,14 +249,14 @@ async function browseInTerminal(skillsDir, {
   if (refresh) await writeFile(launchTrace, '');
   let transcript = '';
   let stderr = '';
-  let step = onboarding ? -2 : 0;
+  let step = onboarding ? -5 : 0;
   let stageStart = 0;
   let failure;
   let refreshedCli;
   const beforeInitialization = initializeGit ? await snapshot(skillsDir) : undefined;
   const terminal = new xterm.Terminal({ cols: 140, rows: 40, allowProposedApi: true });
   let pending = Promise.resolve();
-  const child = spawn('python3', [relay, startingCli, ...(explicit ? ['--skills-dir', skillsDir] : [])], {
+  const child = spawn('python3', [relay, ...(uiOnly ? [process.execPath, startingCli] : [startingCli]), ...(explicit ? ['--skills-dir', skillsDir] : [])], {
     cwd: work, env: process.env, stdio: ['pipe', 'pipe', 'pipe'],
   });
 
@@ -199,17 +291,25 @@ async function browseInTerminal(skillsDir, {
       assert.ok(!transcript.includes('Choose [') && !transcript.includes('Skills directory path (blank to go back):'),
         'Onboarding must render native TUI screens, not readline prompts');
     }
-    if (step === -2 && screen.includes('Skills directory')
-      && screen.includes('~/.agents/skills (default)') && screen.includes('Choose another directory')) {
-      assert.ok(!browse, 'The directory selector must be rendered before browsing');
+    if (step === -5 && screen.includes('Skills folders') && screen.includes('Choose folders (custom)')) {
+      assert.ok(!browse, 'The folder selector must be rendered before browsing');
+      step = -4;
+      stageStart = transcript.length;
+      child.stdin.write('4');
+    } else if (step === -4 && screen.includes('Skills folders') && screen.includes('Save folders')) {
+      step = -3;
+      child.stdin.write('a');
+    } else if (step === -3 && screen.includes('Add skills folder') && screen.includes('Custom folder')) {
+      step = -2;
+      child.stdin.write('3');
+    } else if (step === -2 && screen.includes('Skills directory path') && !screen.includes('Custom folder')) {
       step = -1;
       stageStart = transcript.length;
-      child.stdin.write('2');
-    } else if (step === -1 && screen.includes('Skills directory path')
-      && !screen.includes('Choose another directory')) {
+      child.stdin.write(`${skillsDir}\r`);
+    } else if (step === -1 && screen.includes('Skills folders') && screen.includes('Save folders') && screen.includes(skillsDir)) {
       step = 0;
       stageStart = transcript.length;
-      child.stdin.write(`${skillsDir}\r`);
+      child.stdin.write('s');
       return;
     }
     if (step < 0) return;
@@ -467,6 +567,22 @@ async function run() {
   process.chdir(work);
 
   const load = (name) => import(pathToFileURL(path.join(installed, 'dist', name)).href);
+  const node24 = await exec(process.execPath, [
+    '--input-type=module', '-e',
+    'Object.defineProperty(process.versions, "node", { value: "24.18.0" }); await import(process.argv[1]);',
+    pathToFileURL(cli).href,
+  ], {
+    cwd: work, env: { ...process.env, OPENTUI_LIBC: 'invalid' },
+  }).then(
+    () => { throw new Error('The installed CLI accepted unsupported Node.js 24'); },
+    (error) => error,
+  );
+  assert.equal(node24.code, 1);
+  assert.match(node24.stderr, /Node\.js >=26\.13\.0 <27 \(found 24\.18\.0\)/);
+  assert.match(node24.stderr, /OpenTUI requires native FFI \(node:ffi\)/);
+  assert.match(node24.stderr, /node --version/);
+  assert.doesNotMatch(node24.stderr, /interactive terminal is required|OpenTUI native FFI is not available|OPENTUI_LIBC/);
+
   const boundary = await load('actions/boundary.js');
   const toggle = await load('actions/toggle.js');
   const installer = await load('actions/skillsCli.js');
@@ -506,13 +622,12 @@ async function run() {
   const configRelative = path.relative(canonicalBrowseRoot, await realpath(configFile));
   assert.ok(configRelative === '..' || configRelative.startsWith(`..${path.sep}`) || path.isAbsolute(configRelative),
     'Saved startup configuration must be outside the selected skills root');
-  assert.deepEqual(JSON.parse(configBytes.toString('utf8')), {
-    kind: 'skills-manager-setup',
-    version: 1,
-    selectedPath: browseRoot,
-    canonicalRoot: canonicalBrowseRoot,
-    identity: (await boundary.approveSkillsRoot(canonicalBrowseRoot)).identity,
-  });
+  const savedConfig = JSON.parse(configBytes.toString('utf8'));
+  assert.equal(savedConfig.version, 2);
+  assert.equal(savedConfig.defaultInstallRoot, canonicalBrowseRoot);
+  assert.deepEqual(savedConfig.roots.map(({ selectedPath, canonicalRoot, visible }) => ({ selectedPath, canonicalRoot, visible })), [
+    { selectedPath: browseRoot, canonicalRoot: canonicalBrowseRoot, visible: true },
+  ]);
   const expectedConfig = [
     ['skills-manager', 'directory'],
     ['skills-manager/config.json', 'file', configBytes.toString('hex')],
@@ -602,6 +717,11 @@ async function run() {
     missing(path.join(browseRoot, '.git')),
   ]);
   assert.deepEqual(await snapshot(browseRoot), browseBefore);
+  if (uiOnly) {
+    await collectionInTerminal();
+    console.log(`Scoped UI release smoke passed on ${process.platform}/${process.arch} (Node ${process.versions.node}).`);
+    return;
+  }
 
   // Exercise the installed in-process safeguards with independently reviewed source bytes.
   const localRoot = path.join(work, 'local');
@@ -840,6 +960,7 @@ async function run() {
   assert.equal(await git(gitRoot, 'diff', '--cached', '--name-only', '-z'), 'beta/SKILL.md\0');
   assert.equal(await git(gitRoot, 'diff', '--name-only', '-z'), 'beta/SKILL.md\0');
   assert.deepEqual((await readdir(gitRoot)).filter((name) => name.startsWith('.skill-manager-txn-')), []);
+  await collectionInTerminal();
   assert.deepEqual(await snapshot(outside), outsideBefore);
   assert.deepEqual(await readFile(externalLock), lockBefore);
   console.log(`Installed release smoke passed on ${process.platform}/${process.arch} (Node ${process.versions.node}).`);

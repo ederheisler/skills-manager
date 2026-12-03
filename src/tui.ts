@@ -30,10 +30,9 @@ import {
   t,
   type Selection,
 } from "@opentui/core";
-import { applyPreparedChange, discardPreparedChange, prepareAdd, type PreparedSkillChange } from "./actions/skillsCli.js";
+import { applyCollectionChanges, discardCollectionChanges, prepareCollectionAdd, updateSkillsInRoots, type PreparedCollectionChange } from "./actions/collection.js";
 import { findSkills, type SkillSearchResult } from "./actions/skillsSearch.js";
-import { prepareUpdates } from "./actions/update.js";
-import { assertApprovedSkillsRoot, fingerprintSkill, recoverSkills, withSkillsLock, type ApprovedSkillsRoot } from "./actions/boundary.js";
+import { assertApprovedSkillsRoot, fingerprintSkill, recoverSkills, type ApprovedSkillsRoot } from "./actions/boundary.js";
 import { removeManagedSkill } from "./actions/remove.js";
 import { openFile, openRepository } from "./actions/open.js";
 import { disableSkill, enableSkill } from "./actions/toggle.js";
@@ -51,7 +50,7 @@ import { readInstalledSource } from "./state/upstreamProvenance.js";
 import { checkForUpdates, type UpdateCheckReport } from "./actions/checkUpdates.js";
 import { SoftwareUpdateService, type SoftwareUpdateCheck, type UpdateComponent } from "./actions/softwareUpdates.js";
 import { prepareUpdateHandoff, resolveGlobalUpdate, type GlobalUpdateInstallation, type PreparedUpdateHandoff, type UpdateTarget } from "./actions/appUpdateHandoff.js";
-import { selectSavedSkillsDirectory, type DirectorySelectionOptions, type OnboardingIO, type OnboardingPrompt, type SkillsOnboardingResult, type SkillsRootSelection } from "./onboarding.js";
+import { selectSavedSkillsCollection, type DirectorySelectionOptions, type OnboardingIO, type OnboardingPrompt, type SkillsCollection, type SkillsOnboardingResult, type SkillsRootSelection } from "./onboarding.js";
 import { escapeTerminalMultiline, escapeTerminalSingleLine, quoteTerminalPath } from "./terminalText.js";
 
 const colors = {
@@ -186,7 +185,7 @@ export async function selectSkillsDirectoryInTui(
     },
   };
   try {
-    const result = await selectSavedSkillsDirectory(io, options);
+    const result = await selectSavedSkillsCollection(io, options);
     return result && warnings.length ? { ...result, warnings } : result;
   } finally {
     renderer.keyInput.off("keypress", onKey);
@@ -231,8 +230,9 @@ function shellQuote(value: string): string {
 }
 
 // Keep this one-time launch command in sync with appUpdateWorker.ts recoveryCommand.
-function manualRecoveryCommand(skillsDir: string, revision: string): string {
+function manualRecoveryCommand(skillsDir: string, revision: string, useSavedCollection = false): string {
   const appRevision = revision === "main" || /^[0-9a-f]{40}$/i.test(revision) ? revision : "main";
+  if (useSavedCollection) return `npx --yes github:ederheisler/skills-manager#${appRevision}`;
   if (escapeTerminalSingleLine(skillsDir) === skillsDir) {
     return `npx --yes github:ederheisler/skills-manager#${appRevision} --skills-dir ${shellQuote(skillsDir)}`;
   }
@@ -284,7 +284,7 @@ function formatFrontmatter(skill: Skill | null | undefined): FrontmatterItem[] {
 }
 
 
-type Mode = "browse" | "search" | "add" | "search-results" | "git" | "commit-message" | "remote-name" | "remote-url" | "fetch-remote" | "fetch-branch" | "confirm" | "help" | "software-updates";
+type Mode = "browse" | "search" | "add" | "search-results" | "install-destinations" | "git" | "commit-message" | "remote-name" | "remote-url" | "fetch-remote" | "fetch-branch" | "confirm" | "help" | "software-updates";
 type DetailRendering = "markdown" | "raw";
 
 interface GitFile {
@@ -302,6 +302,7 @@ interface Confirmation {
   informational?: boolean;
   approveLabel?: string;
   explicitKeyApproval?: boolean;
+  changeDestinations?: boolean;
 }
 
 export interface ApplicationUpdateHandoff {
@@ -374,6 +375,7 @@ export class SkillsManagerTui {
   #skillRows: Array<{ row: BoxRenderable; text: TextRenderable }> = [];
   #renderedSkillIndex = 0;
   #browseControls: TextRenderable | null = null;
+  #directoryText: TextRenderable | null = null;
   #detailContent: ScrollBoxRenderable | null = null;
   #metadataContent: ScrollBoxRenderable | null = null;
   #metadataText: TextRenderable | null = null;
@@ -400,7 +402,12 @@ export class SkillsManagerTui {
   #treeSitterClient: TreeSitterClient | null = null;
   #parserWorkspace: string | null = null;
   #skillsDir: string;
-  #selection: SkillsRootSelection;
+  #collection: SkillsCollection;
+  #skillRoots = new Map<string, SkillsCollection["roots"][number]>();
+  #collectionErrors: string[] = [];
+  #installSource = "";
+  #installDestinations = new Set<string>();
+  #installDestinationIndex = 0;
   #softwareUpdates: SoftwareUpdateService;
   #softwareUpdateSelection: UpdateComponent = "app";
   #softwareChecks = new Map<UpdateComponent, symbol>();
@@ -415,12 +422,17 @@ export class SkillsManagerTui {
 
   constructor(
     private readonly renderer: CliRenderer,
-    selection: SkillsRootSelection,
+    selection: SkillsRootSelection | SkillsCollection,
     private readonly options: SkillsManagerTuiOptions = {},
   ) {
-    this.#selection = { ...selection };
-    this.#skillsDir = selection.path;
-    this.#softwareUpdates = new SoftwareUpdateService(this.#skillsDir, { onChange: () => this.#softwareUpdatesChanged() });
+    this.#collection = "roots" in selection
+      ? { ...selection, roots: selection.roots.map((entry) => ({ ...entry, root: { ...entry.root } })) }
+      : {
+        roots: [{ label: path.basename(selection.path), selectedPath: selection.path, root: { ...selection }, visible: true }],
+        defaultInstallRoot: selection.path, explicitOverride: true,
+      };
+    this.#skillsDir = this.#collection.defaultInstallRoot;
+    this.#softwareUpdates = new SoftwareUpdateService(this.#collectionPaths, { onChange: () => this.#softwareUpdatesChanged() });
     this.#root = new BoxRenderable(renderer, {
       width: "100%",
       height: "100%",
@@ -541,30 +553,44 @@ export class SkillsManagerTui {
   }
 
   async #recoverInstallation(): Promise<void> {
-    if (this.#selection.identity === null) {
-      this.#message = [this.#message, "Directory not yet approved: create it and restart the app before making changes."].filter(Boolean).join(" ");
-      return;
-    }
-    const root = this.#approvedRoot();
     const notices: string[] = this.#message ? [this.#message] : [];
-    try {
-      const notice = await recoverSkills(root);
-      if (notice) notices.push(notice);
-    } catch (error) {
-      this.#message = [...notices, `Recovery requires attention: ${errorMessage(error)}`].join(" ");
-      return;
-    }
-    try {
-      const notice = await recoverSkillsGit(root);
-      if (notice) notices.push(notice);
-    } catch (error) {
-      notices.push(`Git recovery requires attention: ${errorMessage(error)}`);
+    for (const entry of this.#collection.roots) {
+      if (entry.root.identity === null) {
+        notices.push(`${entry.label}: directory not yet approved; create it and select it again before making changes.`);
+        continue;
+      }
+      const root = entry.root;
+      try {
+        const notice = await recoverSkills(root);
+        if (notice) notices.push(`${entry.label}: ${notice}`);
+      } catch (error) {
+        notices.push(`${entry.label}: recovery requires attention: ${errorMessage(error)}`);
+        continue;
+      }
+      try {
+        const notice = await recoverSkillsGit(root);
+        if (notice) notices.push(`${entry.label}: ${notice}`);
+      } catch (error) {
+        notices.push(`${entry.label}: Git recovery requires attention: ${errorMessage(error)}`);
+      }
     }
     this.#message = notices.join(" ");
   }
 
-  #approvedRoot(): ApprovedSkillsRoot {
-    const { path: rootPath, identity } = this.#selection;
+  get #collectionPaths(): string[] {
+    return this.#collection.roots.flatMap((entry) => [entry.selectedPath, entry.root.path]);
+  }
+
+  #location(skill: Skill): SkillsCollection["roots"][number] {
+    const entry = this.#skillRoots.get(skill.id);
+    if (!entry) throw new Error("The skill is no longer part of the configured collection. Refresh before making changes.");
+    return entry;
+  }
+
+  #approvedRoot(skill?: Skill): ApprovedSkillsRoot {
+    const selection = skill ? this.#location(skill).root : this.#collection.roots.find((entry) => entry.root.path === this.#skillsDir)?.root;
+    if (!selection) throw new Error("The selected skills directory is not configured.");
+    const { path: rootPath, identity } = selection;
     if (identity === null) throw new Error("Directory is not approved. Create it and restart the app before making changes.");
     return { path: rootPath, identity };
   }
@@ -665,7 +691,9 @@ export class SkillsManagerTui {
       return;
     }
     if (this.#mode === "confirm") {
-      if (key.name === "pageup" || key.name === "pagedown") {
+      if (key.name === "c" && this.#confirmation?.changeDestinations) {
+        await this.#changeInstallDestinations();
+      } else if (key.name === "pageup" || key.name === "pagedown") {
         this.#confirmationContent?.scrollBy(key.name === "pageup" ? -1 : 1, "viewport");
       } else if (key.name === "up" || key.name === "down") {
         this.#confirmationContent?.scrollBy(key.name === "up" ? -1 : 1);
@@ -707,6 +735,24 @@ export class SkillsManagerTui {
       } else if (key.name === "return") await this.#toggleSoftwareAutomatic(this.#softwareUpdateSelection);
       else if (key.name === "r") await this.#reviewSoftwareHandoff("all");
       else if (key.name === "f") await this.#reviewSoftwareHandoff("cli");
+      return;
+    }
+    if (this.#mode === "install-destinations") {
+      if (key.name === "escape") {
+        this.#mode = "search-results";
+      } else if (key.name === "up" || key.name === "down") {
+        this.#installDestinationIndex = (this.#installDestinationIndex + (key.name === "up" ? -1 : 1) + this.#collection.roots.length) % this.#collection.roots.length;
+      } else if (key.name === "space") {
+        const entry = this.#collection.roots[this.#installDestinationIndex];
+        if (entry) {
+          if (this.#installDestinations.has(entry.root.path)) this.#installDestinations.delete(entry.root.path);
+          else this.#installDestinations.add(entry.root.path);
+        }
+      } else if (key.name === "return" && this.#installDestinations.size) {
+        await this.#runExclusive(() => this.#prepareInstall());
+        return;
+      }
+      this.#render();
       return;
     }
     if (key.name === "q" && this.#mode === "browse") {
@@ -760,6 +806,7 @@ export class SkillsManagerTui {
     if (this.#mode === "search-results") {
       if (key.name === "return") await this.#installSelectedSearchResult();
       else if (key.name === "o") await this.#openSelectedSearchRepository();
+      else if (key.name === "c" && this.#collection.roots.length > 1) await this.#installSelectedSearchResult(this.#searchResultIndex, true);
       else if (key.name === "up" || key.name === "k") this.#moveSearchResult(-1);
       else if (key.name === "down" || key.name === "j") this.#moveSearchResult(1);
       return;
@@ -798,6 +845,7 @@ export class SkillsManagerTui {
     else if (key.name === "e") await this.#cycleState();
     else if (key.name === "a") this.#beginEntry("add");
     else if ((key.name === "delete" || key.name === "d") && this.#selected) await this.#prepareRemove();
+    else if (key.name === "w") await this.#editCollection();
     else if (key.name === "space" && this.#selected && !this.#selected.orphaned) await this.#prepareToggle();
     else if (key.name === "o" && this.#selected && !this.#selected.orphaned) await this.#openSelected();
     else if (key.name === "p" && this.#updatableSkills.length > 0) await this.#updateAll();
@@ -812,15 +860,49 @@ export class SkillsManagerTui {
     else if (key.name === "r") await this.#reload();
     else if (key.name === "g") {
       this.#mode = "git";
+      this.#skillsDir = this.#selected ? this.#location(this.#selected).root.path : this.#collection.defaultInstallRoot;
+      this.#gitInitOffered = false;
       this.#gitResult = "";
       await this.#refreshGit();
-      if (this.#git?.kind === "none" && this.#selection.identity !== null && !this.#gitInitOffered) {
+      if (this.#git?.kind === "none" && this.#collection.roots.find((entry) => entry.root.path === this.#skillsDir)?.root.identity !== null && !this.#gitInitOffered) {
         this.#gitInitOffered = true;
         await this.#prepareInit();
       }
     }
   }
 
+
+  async #editCollection(): Promise<void> {
+    if (this.#collection.explicitOverride) {
+      this.#showInlineNotice("This launch uses --skills-dir. Launch without it to edit the saved directories and default install destination.");
+      return;
+    }
+    await this.#runExclusive(async () => {
+      this.#root.visible = false;
+      let result: SkillsOnboardingResult | null;
+      try {
+        result = await selectSkillsDirectoryInTui(this.renderer, {
+          home: this.#collection.home, currentCollection: this.#collection,
+        });
+      } finally {
+        if (!this.#destroyed) this.#root.visible = true;
+      }
+      if (!result || this.#destroyed) return;
+      this.#revision++;
+      this.#updateRevision++;
+      await this.#softwareUpdates.dispose();
+      this.#collection = result.collection;
+      this.#skillsDir = this.#collection.defaultInstallRoot;
+      this.#softwareUpdates = new SoftwareUpdateService(this.#collectionPaths, { onChange: () => this.#softwareUpdatesChanged() });
+      this.#softwareChecks.clear();
+      this.#softwareCheckErrors = {};
+      await this.#softwareUpdates.start();
+      this.#skillUpdateResults.clear();
+      this.#message = (result.warnings ?? []).join(" ");
+      await this.#recoverInstallation();
+      await this.#reload();
+    });
+  }
   async #handleTextEntry(key: KeyEvent): Promise<void> {
     if (key.name === "return") {
       if (this.#mode === "search") {
@@ -974,7 +1056,7 @@ export class SkillsManagerTui {
   }
 
   #footerNotice(): string {
-    return escapeTerminalSingleLine([this.#status || this.#transientMessage || this.#message, this.#softwareBadgeText()].filter(Boolean).join(" · "));
+    return escapeTerminalSingleLine([this.#status || this.#transientMessage || this.#message, ...this.#collectionErrors, this.#softwareBadgeText()].filter(Boolean).join(" · "));
   }
 
 
@@ -1079,9 +1161,10 @@ export class SkillsManagerTui {
     const build = { ...this.#softwareUpdates.build };
     const reproducible = !build.dirty && build.source !== "unknown" && /^[0-9a-f]{40}$/i.test(build.commit ?? "");
     const switchToMain = target === "all" || !reproducible;
-    const selection = { ...this.#selection };
-    const skillsDir = this.#skillsDir;
-    const recoveryCommand = manualRecoveryCommand(skillsDir, switchToMain ? "main" : build.commit!);
+    const selections = this.#collection.roots.map((entry) => ({ ...entry.root }));
+    const skillsDir = this.#collection.defaultInstallRoot;
+    const useSavedCollection = !this.#collection.explicitOverride;
+    const recoveryCommand = manualRecoveryCommand(skillsDir, switchToMain ? "main" : build.commit!, useSavedCollection);
     this.#confirm({
       title: target === "all" ? "Update app and CLI" : switchToMain ? "Update Vercel skills CLI · switch to main" : "Update Vercel skills CLI",
       approveLabel: approvedInstallation.mode === "install" ? "install" : "update",
@@ -1095,7 +1178,7 @@ export class SkillsManagerTui {
         approvedInstallation.mode === "install"
           ? `Install globally: skills-manager in npm prefix ${quoteTerminalPath(approvedInstallation.prefix)}; this checkout is not changed.`
           : `Update global installation: skills-manager in npm prefix ${quoteTerminalPath(approvedInstallation.prefix)}.`,
-        `Skills directory: ${quoteTerminalPath(skillsDir)}`,
+        useSavedCollection ? "Keeps the saved skills collection and default install destination." : `Skills directory override: ${quoteTerminalPath(skillsDir)}`,
         `Downloads from GitHub and ${origin}.`,
         "npm install scripts run with your user permissions.",
         "The app will restart from the global installation.",
@@ -1106,14 +1189,19 @@ export class SkillsManagerTui {
         try {
           this.#status = "Preparing update; q quits without starting it.";
           this.#render();
-          if (selection.identity !== null) await assertApprovedSkillsRoot(selection);
+          for (const selection of selections) {
+            if (selection.identity !== null) await assertApprovedSkillsRoot(selection);
+          }
           const prepared = await prepareUpdateHandoff({
             target, skillsDir, build, registry, installation: approvedInstallation, allowSwitchToMain: switchToMain,
-            excludedRoots: this.#softwareUpdates.knownSkillsRoots,
+            excludedRoots: [...this.#softwareUpdates.knownSkillsRoots, ...this.#collectionPaths],
+            useSavedCollection,
           });
           let transferred = false;
           try {
-            if (selection.identity !== null) await assertApprovedSkillsRoot(selection);
+            for (const selection of selections) {
+              if (selection.identity !== null) await assertApprovedSkillsRoot(selection);
+            }
             if (this.#destroyed) return;
             this.#handoffPending = true;
             this.#exit.resolve({ prepared, recoveryCommand });
@@ -1176,19 +1264,32 @@ export class SkillsManagerTui {
 
   async #reload(): Promise<void> {
     const revision = this.#revision;
-    const skillsDir = this.#skillsDir;
-    try {
-      const skills = await scanSkills(skillsDir);
-      if (revision !== this.#revision || this.#destroyed) return;
-      this.#skills = skills;
-      this.#startUpdateCheck(skills);
-      this.#selectedIndex = Math.min(this.#selectedIndex, Math.max(0, this.#visibleSkills.length - 1));
-      await this.#loadSelectedText();
-    } catch (error) {
-      if (revision !== this.#revision || this.#destroyed) return;
-      this.#message = `Cannot scan ${skillsDir}: ${errorMessage(error)}`;
+    const selectedId = this.#selected?.id;
+    const skills: Skill[] = [];
+    const locations = new Map<string, SkillsCollection["roots"][number]>();
+    const errors: string[] = [];
+    const scanned = new Set<string>();
+    for (const entry of this.#collection.roots) {
+      if (!entry.visible || scanned.has(entry.root.path)) continue;
+      scanned.add(entry.root.path);
+      try {
+        if (entry.root.identity !== null) await assertApprovedSkillsRoot(entry.root);
+        for (const skill of await scanSkills(entry.root.path)) {
+          skills.push(skill);
+          locations.set(skill.id, entry);
+        }
+      } catch (error) {
+        errors.push(`Cannot scan ${entry.label} (${entry.root.path}): ${errorMessage(error)}`);
+      }
     }
     if (revision !== this.#revision || this.#destroyed) return;
+    this.#skills = skills.sort((left, right) => left.name.localeCompare(right.name));
+    this.#skillRoots = locations;
+    this.#collectionErrors = errors;
+    this.#startUpdateCheck(this.#skills);
+    const selectedIndex = this.#visibleSkills.findIndex((skill) => skill.id === selectedId);
+    this.#selectedIndex = selectedIndex >= 0 ? selectedIndex : Math.min(this.#selectedIndex, Math.max(0, this.#visibleSkills.length - 1));
+    await this.#loadSelectedText();
     await this.#refreshGit();
   }
 
@@ -1235,11 +1336,12 @@ export class SkillsManagerTui {
   }
 
   async #validatedUpdateCheck(skills: readonly Skill[], revision: number, installation: number) {
-    const root = this.#approvedRoot();
     const eligible: Skill[] = [];
     const unavailable: UpdateCheckReport["unavailable"] = [];
     for (const skill of skills) {
       try {
+        const root = this.#approvedRoot(skill);
+        await assertApprovedSkillsRoot(root);
         const current = await readInstalledSource(root.path, skill.path, skill.name, root);
         if (!isDeepStrictEqual(current, skill.lockEntry)) throw new Error("Saved source changed.");
         eligible.push(skill);
@@ -1247,7 +1349,6 @@ export class SkillsManagerTui {
         unavailable.push({ id: skill.id, name: skill.name, reason: errorMessage(error) });
       }
     }
-    await assertApprovedSkillsRoot(root);
     if (revision !== this.#updateRevision || installation !== this.#revision || this.#destroyed) return null;
     return {
       report: await checkForUpdates(eligible, undefined, (report) => {
@@ -1382,7 +1483,7 @@ export class SkillsManagerTui {
     const skill = this.#selected;
     if (!skill || skill.orphaned) return;
     await this.#runExclusive(async () => {
-      const root = this.#approvedRoot();
+      const root = this.#approvedRoot(skill);
       await assertApprovedSkillsRoot(root);
       const fingerprint = await fingerprintSkill(root, skill.name, skill.path);
       await assertApprovedSkillsRoot(root);
@@ -1416,7 +1517,7 @@ export class SkillsManagerTui {
       return;
     }
     await this.#runExclusive(async () => {
-      const root = this.#approvedRoot();
+      const root = this.#approvedRoot(skill);
       await assertApprovedSkillsRoot(root);
       const fingerprint = await fingerprintSkill(root, skill.name, skill.path);
       await assertApprovedSkillsRoot(root);
@@ -1473,7 +1574,6 @@ export class SkillsManagerTui {
 
   async #updateSkills(skills: readonly Skill[]): Promise<void> {
     if (skills.length === 0) return;
-    const root = this.#approvedRoot();
     const snapshots = skills.map((skill) => ({
       ...skill,
       lockEntry: skill.lockEntry ? structuredClone(skill.lockEntry) : null,
@@ -1484,48 +1584,20 @@ export class SkillsManagerTui {
       this.#status = "Updating skills with the skills CLI...";
       this.#message = "";
       this.#render();
-      let change: PreparedSkillChange | undefined;
-      let applying = false;
-      let cleanupError = "";
+      const groups = this.#collection.roots.flatMap((entry) => {
+        const selected = snapshots.filter((skill) => this.#location(skill).root.path === entry.root.path);
+        return selected.length ? [{ root: entry.root, skills: selected }] : [];
+      });
       try {
-        await assertApprovedSkillsRoot(root);
-        change = await prepareUpdates(root, snapshots);
-        for (const item of change.failed ?? []) {
-          this.#skillUpdateResults.set(item.id, { name: item.name, status: "failed", reason: item.reason });
-        }
-        for (const skill of snapshots) {
-          if (!this.#skillUpdateResults.has(skill.id) && !change.changes.some((entry) => entry.destination === skill.path)) {
-            this.#skillUpdateResults.set(skill.id, { name: skill.name, status: "current" });
-          }
-        }
-        if (change.changes.length > 0 && !this.#destroyed) {
-          applying = true;
-          await withSkillsLock(root, () => applyPreparedChange(change!));
-          for (const entry of change.changes) {
-            const skill = snapshots.find((candidate) => candidate.path === entry.destination);
-            if (skill) this.#skillUpdateResults.set(skill.id, { name: skill.name, status: "updated" });
-          }
-        }
-      } catch (error) {
-        const affected = applying && change
-          ? snapshots.filter((skill) => change!.changes.some((entry) => entry.destination === skill.path))
-          : snapshots;
-        for (const skill of affected) {
-          this.#skillUpdateResults.set(skill.id, {
-            name: skill.name, status: applying ? "uncertain" : "failed", reason: errorMessage(error),
-          });
-        }
+        const results = await updateSkillsInRoots(groups, (root) => {
+          this.#status = `Updating ${root.path} with the skills CLI...`;
+          if (!this.#destroyed) this.#render();
+        }, () => !this.#destroyed);
+        for (const [id, result] of results) this.#skillUpdateResults.set(id, result);
       } finally {
-        if (change) {
-          try { await this.#discardPrepared([change]); }
-          catch (error) { cleanupError = errorMessage(error); }
-        }
         this.#status = "";
       }
-      if (this.#destroyed) {
-        if (cleanupError) process.stderr.write(`Prepared change cleanup failed: ${escapeTerminalSingleLine(redactGitUrl(cleanupError))}\n`);
-        return;
-      }
+      if (this.#destroyed) return;
       await this.#reload();
       const results = snapshots.flatMap((skill) => {
         const result = this.#skillUpdateResults.get(skill.id);
@@ -1538,32 +1610,25 @@ export class SkillsManagerTui {
       this.#message = current === snapshots.length
         ? "All selected skills are up to date."
         : `${updated} updated${current ? ` · ${current} up to date` : ""}${failed ? ` · ${failed} failed` : ""}${uncertain ? ` · ${uncertain} uncertain` : ""}. Select a skill for details.`;
-      if (cleanupError) this.#message += ` Cleanup failed: ${cleanupError}`;
     });
   }
 
-  async #discardPrepared(changes: readonly PreparedSkillChange[]): Promise<void> {
-    const errors: string[] = [];
-    for (const change of changes) {
-      try {
-        await discardPreparedChange(change);
-      } catch (error) {
-        errors.push(errorMessage(error));
-      }
-    }
-    if (errors.length) throw new Error(errors.join("; "));
-  }
-
-  #reviewPrepared(changes: PreparedSkillChange[], returnMode: "browse" | "search-results", extraLines: string[] = []): void {
-    const root = this.#approvedRoot();
+  #reviewPrepared(prepared: PreparedCollectionChange[], failures: Array<{ path: string; reason: string }>): void {
+    const destinationLines = this.#collection.roots
+      .filter((entry) => this.#installDestinations.has(entry.root.path))
+      .map((entry) => `Install to: ${entry.label} · ${quoteTerminalPath(entry.root.path)}${entry.visible ? "" : " (hidden from browse)"}`);
     this.#confirm({
       title: "Review prepared skill changes",
       approveLabel: "apply changes",
+      changeDestinations: this.#collection.roots.length > 1,
       lines: [
-        `Installation: ${quoteTerminalPath(root.path)}`,
+        ...destinationLines,
+        ...(this.#collection.roots.length > 1 ? ["c changes destinations. Only the listed destinations will be changed."] : []),
+        ...(prepared.length + failures.length > 1 ? ["Multiple destinations run separately; a failure does not undo earlier successes."] : []),
         "Ownership and local-edit baseline may be unknown. No change is made without approval.",
-        ...extraLines,
-        ...changes.flatMap((change) => [
+        ...failures.map((failure) => `Not prepared: ${quoteTerminalPath(failure.path)}: ${failure.reason}`),
+        ...prepared.flatMap(({ root, change }) => [
+          `Destination: ${quoteTerminalPath(root.path)}`,
           `Source: ${redactGitUrl(change.source)}`,
           ...change.changes.flatMap((entry) => [
             `${entry.action}: ${quoteTerminalPath(entry.destination)} (${entry.enabled ? "enabled" : "disabled"})`,
@@ -1572,32 +1637,28 @@ export class SkillsManagerTui {
           ]),
         ]),
       ],
-      returnMode,
-      cancel: () => this.#discardPrepared(changes),
+      returnMode: "search-results",
+      cancel: () => discardCollectionChanges(prepared),
       approve: async () => {
-        let applied = 0;
-        let attempted = 0;
-        let failure: unknown;
-        try {
-          await withSkillsLock(root, async () => {
-            for (const change of changes) {
-              attempted++;
-              await applyPreparedChange(change);
-              applied++;
-            }
-          });
-        } catch (error) {
-          failure = error;
-        }
-        try {
-          await this.#discardPrepared(changes);
-        } catch (error) {
-          failure = new Error(`${failure ? `${errorMessage(failure)}; ` : ""}cleanup failed: ${errorMessage(error)}`);
-        }
+        const results = await applyCollectionChanges(prepared);
         await this.#reload();
-        if (failure) throw new Error(`${applied}/${changes.length} completed; ${attempted} attempted. An attempted change may have been applied; inspect the installation and recovery state. ${errorMessage(failure)}`);
         this.#mode = "browse";
-        this.#showTransient(`Applied ${applied} reviewed change${applied === 1 ? "" : "s"}.`);
+        const applied = results.filter((result) => result.status === "applied").length;
+        const failed = failures.length + results.filter((result) => result.status !== "applied").length;
+        this.#message = `${applied}/${prepared.length + failures.length} destinations applied${failed ? ` · ${failed} failed or uncertain` : ""}.`;
+        if (failed) {
+          this.#confirm({
+            title: "Install results",
+            lines: [
+              this.#message,
+              ...results.map((result) => `${quoteTerminalPath(result.path)}: ${result.status}${result.reason ? `: ${result.reason}` : ""}`),
+              ...failures.map((failure) => `${quoteTerminalPath(failure.path)}: not attempted: ${failure.reason}`),
+              "An uncertain result may have changed files. Inspect that directory and its recovery state.",
+            ],
+            returnMode: "browse", informational: true,
+            approve: async () => { this.#mode = "browse"; },
+          });
+        }
       },
     });
   }
@@ -1641,16 +1702,46 @@ export class SkillsManagerTui {
     }
   }
 
-  async #installSelectedSearchResult(index = this.#searchResultIndex): Promise<void> {
+  async #installSelectedSearchResult(index = this.#searchResultIndex, chooseDestinations = false): Promise<void> {
     if (this.#busy || this.#mode !== "search-results") return;
     const result = this.#searchResults[index];
     if (!result) return;
-    await this.#runExclusive(async () => {
-      this.#status = `Preparing ${result.identifier}...`;
+    this.#installSource = result.identifier;
+    this.#installDestinations = new Set([this.#collection.defaultInstallRoot]);
+    this.#installDestinationIndex = Math.max(0, this.#collection.roots.findIndex((entry) => entry.root.path === this.#collection.defaultInstallRoot));
+    if (chooseDestinations) {
+      this.#mode = "install-destinations";
       this.#render();
-      const change = await prepareAdd(this.#approvedRoot(), result.identifier);
+      return;
+    }
+    await this.#runExclusive(() => this.#prepareInstall());
+  }
+
+  async #prepareInstall(): Promise<void> {
+    this.#status = `Preparing ${this.#installSource}...`;
+    this.#render();
+    try {
+      const roots = this.#collection.roots
+        .filter((entry) => this.#installDestinations.has(entry.root.path)).map((entry) => entry.root);
+      const { prepared, failed } = await prepareCollectionAdd(roots, this.#installSource);
+      if (prepared.length === 0) {
+        this.#mode = "search-results";
+        throw new Error(failed.map((failure) => `${failure.path}: ${failure.reason}`).join("; "));
+      }
+      this.#reviewPrepared(prepared, failed);
+    } finally {
       this.#status = "";
-      this.#reviewPrepared([change], "search-results");
+    }
+  }
+
+  async #changeInstallDestinations(): Promise<void> {
+    const cancel = this.#confirmation?.cancel;
+    this.#confirmation = null;
+    this.#mode = "search-results";
+    await this.#runExclusive(async () => {
+      await cancel?.();
+      this.#mode = "install-destinations";
+      this.#render();
     });
   }
   get #gitStatusFilters(): string[] {
@@ -1955,6 +2046,7 @@ export class SkillsManagerTui {
     this.#detailPane = null;
     this.#skillRows = [];
     this.#browseControls = null;
+    this.#directoryText = null;
     this.#helpContent = null;
     this.#helpOverlay = null;
     this.#helpDialog = null;
@@ -1986,7 +2078,7 @@ export class SkillsManagerTui {
       width: "100%",
       height: "100%",
       flexDirection: "column",
-      opacity: this.#mode === "confirm" || this.#mode === "search-results" || this.#mode === "help" || this.#mode === "software-updates" ? 0.1 : 1,
+      opacity: this.#mode === "confirm" || this.#mode === "search-results" || this.#mode === "install-destinations" || this.#mode === "help" || this.#mode === "software-updates" ? 0.1 : 1,
     });
     this.#root.add(screen);
     this.#screen = screen;
@@ -1998,8 +2090,8 @@ export class SkillsManagerTui {
       overflow: "hidden",
     });
     const headerText = isGitMode
-      ? escapeTerminalSingleLine(`Git · ${this.#git?.kind ?? "error"} · ${this.#visibleGitFiles.length}/${this.#gitFiles.length} files · status: ${this.#gitStatusFilter}`)
-      : t`Skills ${this.#visibleSkills.length} shown · ${fg(colors.accent)(bold("s"))}cope: ${this.#scope === "source" ? "From a repo" : this.#scope === "local" ? "Local" : "All"} · ${fg(colors.accent)(bold("e"))}nabled: ${this.#state}${escapeTerminalSingleLine(this.#searchFilter === "" ? "" : ` · filter: ${this.#searchFilter} (Esc to clear)`)}`;
+      ? escapeTerminalSingleLine(`Git · ${this.#git?.kind ?? "error"} · ${this.#visibleGitFiles.length}/${this.#gitFiles.length} files · status: ${this.#gitStatusFilter}${this.#collection.roots.length > 1 ? ` · directory: ${this.#collection.roots.find((entry) => entry.root.path === this.#skillsDir)?.label ?? this.#skillsDir}` : ""}`)
+      : t`Skills ${this.#visibleSkills.length} shown · ${fg(colors.accent)(bold("s"))}cope: ${this.#scope === "source" ? "From a repo" : this.#scope === "local" ? "Local" : "All"} · ${fg(colors.accent)(bold("e"))}nabled: ${this.#state}${escapeTerminalSingleLine(this.#searchFilter === "" ? "" : ` · filter: ${this.#searchFilter} (Esc to clear)`)}${this.#collection.roots.length > 1 ? ` · directories: ${this.#collection.roots.filter((entry) => entry.visible).length}/${this.#collection.roots.length}` : ""}`;
     const headerLabel = new MeasuredTextRenderable(this.renderer, {
       content: headerText,
       fg: colors.text,
@@ -2051,6 +2143,7 @@ export class SkillsManagerTui {
     if (this.#contextMenu) this.#root.add(this.#createContextMenu());
     if (this.#mode === "confirm") this.#root.add(this.#createConfirmationDialog());
     if (this.#mode === "search-results") this.#root.add(this.#createSearchResultsDialog());
+    if (this.#mode === "install-destinations") this.#root.add(this.#createInstallDestinationsDialog());
     if (this.#mode === "software-updates") this.#root.add(this.#createSoftwareUpdatesDialog());
     if (this.#mode === "help") {
       this.#helpOverlay = this.#createHelpDialog(helpScrollTop);
@@ -2060,6 +2153,12 @@ export class SkillsManagerTui {
 
   #browseToolbarText(): StyledText {
     return t`${fg(colors.accent)(bold("o"))}pen · ${fg(colors.accent)(bold("space"))} enable/disable · ${fg(colors.accent)(bold("r"))}efresh${this.#selected && this.#canUpdate(this.#selected) ? " · u update" : ""}${this.#updatableSkills.length ? " · p update all" : ""} · ${fg(colors.accent)(bold("a"))}dd · ${fg(colors.accent)(bold("d"))}elete · ${fg(colors.accent)(bold("g"))}it · ${fg(colors.accent)(bold("q"))}uit`;
+  }
+
+  #directoryLabel(): string {
+    if (this.#isGitMode) return escapeTerminalSingleLine(this.#gitStatus || "Git: checking...");
+    const selectedRoot = this.#selected ? this.#location(this.#selected).root.path : this.#collection.defaultInstallRoot;
+    return `Directory: ${quoteTerminalPath(selectedRoot)}${this.#collection.roots.length > 1 ? ` · Install to: ${escapeTerminalSingleLine(this.#collection.roots.find((entry) => entry.root.path === this.#collection.defaultInstallRoot)!.label)}` : ""}`;
   }
 
   #createFooter(): BoxRenderable {
@@ -2143,19 +2242,20 @@ export class SkillsManagerTui {
     });
     notifications.add(this.#noticeText);
     footer.add(notifications);
-    footer.add(new TextRenderable(this.renderer, {
-      content: this.#isGitMode ? escapeTerminalSingleLine(this.#gitStatus || "Git: checking...") : `Directory: ${quoteTerminalPath(this.#skillsDir)}`,
+    this.#directoryText = new TextRenderable(this.renderer, {
+      content: this.#directoryLabel(),
       fg: colors.muted,
       height: 1,
       wrapMode: "none",
       selectable: false,
-    }));
+    });
+    footer.add(this.#directoryText);
     return footer;
   }
 
   #skillLabel(skill: Skill): string {
     const result = this.#skillUpdateResults.get(skill.id);
-    return escapeTerminalSingleLine(`${skill.orphaned ? "!" : skill.enabled ? "◉" : "○"} ${skill.provenance.kind === "source" ? "⎇" : " "} ${skill.name}${this.#availableUpdates.has(skill.id) ? " *" : ""}${this.#skillUpdateUnavailable.has(skill.id) ? " ?" : ""}${result?.status === "failed" || result?.status === "uncertain" ? " !" : ""}`);
+    return escapeTerminalSingleLine(`${skill.orphaned ? "!" : skill.enabled ? "◉" : "○"} ${skill.provenance.kind === "source" ? "⎇" : " "} ${skill.name}${this.#collection.roots.length > 1 ? ` [${this.#location(skill).label}]` : ""}${this.#availableUpdates.has(skill.id) ? " *" : ""}${this.#skillUpdateUnavailable.has(skill.id) ? " ?" : ""}${result?.status === "failed" || result?.status === "uncertain" ? " !" : ""}`);
   }
 
   #skillListWidth(): number {
@@ -2245,6 +2345,7 @@ export class SkillsManagerTui {
     }
     this.#renderedSkillIndex = index;
     if (this.#browseControls) this.#browseControls.content = this.#browseToolbarText();
+    if (this.#directoryText) this.#directoryText.content = this.#directoryLabel();
     const lastVisibleOffset = Math.max(0, list.viewport.height - 1);
     list.scrollTo(Math.max(0, Math.min(list.scrollTop, index), index - lastVisibleOffset));
     this.#filePane.destroyRecursively();
@@ -2712,6 +2813,7 @@ export class SkillsManagerTui {
           ["x", "Application updates"],
           ["r", "Refresh"],
           ["q", "Quit"],
+          ["w", "Directories and install default"],
         ] },
         { title: "List symbols", legend: true, rows: [
           ["◉ / ○ / !", "Enabled / disabled / missing"],
@@ -2838,6 +2940,49 @@ export class SkillsManagerTui {
       : " ?/Esc close";
   }
 
+  #createInstallDestinationsDialog(): BoxRenderable {
+    const overlay = new BoxRenderable(this.renderer, {
+      position: "absolute", width: "100%", height: "100%", flexDirection: "column",
+      justifyContent: "center", alignItems: "center",
+    });
+    const dialog = new BoxRenderable(this.renderer, {
+      width: Math.max(20, Math.min(110, this.renderer.width - 4)), height: "auto",
+      flexDirection: "column", border: true, borderColor: colors.accent,
+      title: "Install destinations", titleColor: colors.accent, backgroundColor: colors.panel,
+    });
+    dialog.add(new TextRenderable(this.renderer, {
+      content: "Choose one or more configured folders. Hidden folders can receive an explicitly approved install.",
+      fg: colors.text, width: "100%",
+    }));
+    const visibleRows = Math.min(this.#collection.roots.length, Math.max(1, this.renderer.height - 9));
+    const destinations = new ScrollBoxRenderable(this.renderer, { height: visibleRows, width: "100%" });
+    destinations.horizontalScrollbarOptions = { visible: false };
+    destinations.verticalScrollbarOptions = { visible: this.#collection.roots.length > visibleRows };
+    this.#collection.roots.forEach((entry, index) => {
+      const selected = this.#installDestinations.has(entry.root.path);
+      destinations.add(new TextRenderable(this.renderer, {
+        content: escapeTerminalSingleLine(`${selected ? "[x]" : "[ ]"} ${entry.label} · ${quoteTerminalPath(entry.root.path)}${entry.visible ? "" : " (hidden)"}${entry.root.identity === null ? " (read-only)" : ""}`),
+        fg: index === this.#installDestinationIndex ? colors.enabled : colors.text,
+        bg: index === this.#installDestinationIndex ? colors.selection : colors.panel,
+        width: "100%", height: 1, flexShrink: 0, selectable: false, wrapMode: "none",
+        onMouseDown: () => {
+          this.#installDestinationIndex = index;
+          if (selected) this.#installDestinations.delete(entry.root.path);
+          else this.#installDestinations.add(entry.root.path);
+          this.#render();
+        },
+      }));
+    });
+    dialog.add(destinations);
+    destinations.scrollTo(Math.max(0, this.#installDestinationIndex - visibleRows + 1));
+    dialog.add(new TextRenderable(this.renderer, {
+      content: "Up/down choose · Space toggle destination · Enter review · Esc cancel",
+      fg: colors.muted, height: 1, selectable: false,
+    }));
+    overlay.add(dialog);
+    return overlay;
+  }
+
   #createConfirmationDialog(): BoxRenderable {
     const confirmation = this.#confirmation;
     if (!confirmation) throw new Error("Confirmation requested without a preview.");
@@ -2906,6 +3051,13 @@ export class SkillsManagerTui {
       onMouseDown: () => { this.#track(this.#finishConfirmation(true)); },
       });
       buttons.add(this.#confirmApproveButton);
+    }
+    if (confirmation.changeDestinations) {
+      buttons.add(new TextRenderable(this.renderer, {
+        content: t` · ${fg(colors.accent)(bold("c"))} change destinations`,
+        fg: colors.muted, height: 1, selectable: false,
+        onMouseDown: () => { this.#track(this.#changeInstallDestinations()); },
+      }));
     }
     dialog.add(buttons);
     if (overflow) {
@@ -2982,7 +3134,7 @@ export class SkillsManagerTui {
       backgroundColor: colors.panel,
     });
     help.add(new TextRenderable(this.renderer, {
-      content: "up/down select · Enter/click prepare · o open repo · Esc close",
+      content: `up/down select · Enter/click prepare · o open repo · Esc close${this.#collection.roots.length > 1 ? " · c destinations" : ""}`,
       fg: colors.muted,
       selectable: false,
       wrapMode: "none",

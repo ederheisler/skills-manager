@@ -275,6 +275,7 @@ function startWorker(f: WorkerFixture, options: {
   mode?: "install" | "update"; packageId?: string; binId?: string;
   npmMode?: "failure" | "install-failure" | "hold" | "pack-hold"; appMode?: "hold"; appExit?: number; compileCache?: boolean;
   cwd?: string;
+  useSavedCollection?: boolean;
 } = {}): { child: ChildProcess; result: Promise<WorkerResult> } {
   const env = {
     ...process.env,
@@ -313,6 +314,7 @@ function startWorker(f: WorkerFixture, options: {
   const child = spawn(process.execPath, [
     path.join(f.workspace, "app-update-worker.mjs"), f.workspace, options.npm ?? f.npm,
     options.target ?? "all", options.revision ?? "main", f.skillsDir, f.prefix, options.mode ?? "install",
+    ...(options.useSavedCollection ? ["--use-saved-collection"] : []),
   ], { env, cwd: options.cwd, stdio: ["ignore", "pipe", "pipe"] });
   updateProcesses.add(child);
   let stdout = "";
@@ -433,6 +435,45 @@ describe("persistent global application update worker", () => {
     expect(await readFile(path.join(f.skillsDir, "sentinel"), "utf8")).toBe("unchanged");
   });
 
+  it.each(["install", "update"] as const)("restarts with the saved collection after a global %s without a single-root override", async (mode) => {
+    const f = await updateFixture();
+    await stageRuntime(f);
+    const previous = mode === "update" ? await installExisting(f) : {};
+    const worker = startWorker(f, { mode, ...previous, useSavedCollection: true });
+    expect((await worker.result).code).toBe(0);
+    expect(JSON.parse(await readFile(f.launch, "utf8"))).toMatchObject({
+      args: [], executable: path.join(f.app, "dist", "cli.js"),
+      pid: worker.child.pid, workspaceExists: false,
+      runtime: { version: "1.2.3", packageRoot: path.join(f.app, "node_modules", "skills") },
+    });
+    expect(await realpath(f.bin)).toBe(path.join(f.app, "dist", "cli.js"));
+    expect(await readdir(f.skillsDir)).toEqual(["sentinel"]);
+    expect(await readFile(path.join(f.skillsDir, "sentinel"), "utf8")).toBe("unchanged");
+    await expectMissing(f.workspace);
+  });
+
+  it("recovers the saved collection without encoding an unused selected-root override", async () => {
+    const f = await updateFixture("skills\x1b[31m\u202e\ntrail\n");
+    const result = await startWorker(f, {
+      target: "cli", revision: commit, npmMode: "failure", useSavedCollection: true,
+    }).result;
+    expect(result.code).toBe(23);
+    expect(result.stderr).toContain([
+      `npx --yes github:ederheisler/skills-manager#${commit}`,
+      "After installation, start the app with:",
+      `'${f.bin}'`,
+      "",
+    ].join("\n"));
+    expect(result.stderr).not.toContain("--skills-dir");
+    expect(result.stderr).not.toContain("SM_SKILLS_DIR");
+    expect(result.stderr).not.toContain("printf");
+    expect(result.stdout + result.stderr).not.toContain("\x1b");
+    expect(result.stdout + result.stderr).not.toContain("\u202e");
+    expect(await readFile(path.join(f.skillsDir, "sentinel"), "utf8")).toBe("unchanged");
+    await expectMissing(f.launch);
+    await expectMissing(f.workspace);
+  });
+
   it("prevents npm and the relaunched app from writing Node compile caches into the selected skills directory", async () => {
     const f = await updateFixture();
     await stageRuntime(f);
@@ -472,13 +513,19 @@ describe("persistent global application update worker", () => {
   });
 
   it("reports a download failure and the npm exit code without npm output", async () => {
-    const f = await updateFixture();
+    const f = await updateFixture("skills recovery");
     const result = await startWorker(f, { npmMode: "failure" }).result;
     expect(result.code).toBe(23);
     expect(result.stderr).toContain("Downloading and building failed: npm exited with code 23");
     expect(result.stderr).not.toContain("UNTRUSTED");
     expect(result.stderr).not.toContain("Installing to ");
     expect(result.stderr).toContain("To reinstall and start the app again, run:");
+    expect(result.stderr).toContain([
+      `npx --yes github:ederheisler/skills-manager#main --skills-dir '${f.skillsDir}'`,
+      "After installation, start the app with:",
+      `'${f.bin}' --skills-dir '${f.skillsDir}'`,
+      "",
+    ].join("\n"));
     await expectMissing(f.installRecord);
   });
 

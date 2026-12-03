@@ -61,6 +61,16 @@ describe("Node release artifact", () => {
       expect(files).toContain("package/README.md");
       expect(files).toContain("package/LICENSE");
       expect(files).toContain("package/THIRD_PARTY_NOTICES");
+      expect(files).toContain("package/node_modules/skills/bin/cli.mjs");
+      expect(files).toContain("package/node_modules/skills/ThirdPartyNoticeText.txt");
+      expect(files).toContain("package/node_modules/tar/LICENSE.md");
+      const bundledFiles = files.filter((file) => file.startsWith("package/node_modules/"));
+      for (const file of bundledFiles) {
+        const segments = file.split("/");
+        for (let index = 0; index < segments.length; index++) {
+          if (segments[index] === "node_modules") expect(["skills", "tar", "nostics", "yaml"]).toContain(segments[index + 1]);
+        }
+      }
       expect(files).toContain("package/dist/cli.js");
       expect(files).toContain("package/dist/terminalText.js");
       expect(files).toContain("package/dist/state/config.js");
@@ -69,7 +79,7 @@ describe("Node release artifact", () => {
       expect(files.some((file) => file.startsWith("package/native/"))).toBe(false);
       expect(files).not.toContain("package/dist/actions/personal.js");
       expect(files).not.toContain("package/private-backup.txt");
-      expect(files.some((file) => /(?:\.claude|node_modules|scripts\/|\.c$|\.h$)/.test(file))).toBe(false);
+      expect(files.some((file) => /(?:\.claude|scripts\/|\.c$|\.h$)/.test(file) && !file.startsWith("package/node_modules/"))).toBe(false);
 
       expect(await readFile(path.join(source, "dist", "actions", "personal.js"), "utf8")).toBe("private generated file\n");
 
@@ -83,6 +93,16 @@ describe("Node release artifact", () => {
       await run("tar", ["-xzf", archive, "-C", extracted], { env });
       const installed = path.join(extracted, "package");
       const manifest = JSON.parse(await readFile(path.join(installed, "package.json"), "utf8"));
+      const tarManifest = JSON.parse(await readFile(path.join(installed, "node_modules", "tar", "package.json"), "utf8"));
+      expect(tarManifest.version).toBe(manifest.overrides.skills.tar);
+      const sandbox = pathToFileURL(path.join(installed, "dist", "actions", "sandbox.js")).href;
+      // Load the runtime from this test's freshly extracted package, not the checkout.
+      const inspectRuntime = "const { inspectSkillsRuntime } = await import(process.argv[1]); console.log(JSON.stringify(await inspectSkillsRuntime()));";
+      const { stdout: runtime } = await run(process.execPath, ["--input-type=module", "-e", inspectRuntime, sandbox], { env });
+      const installedRuntime = JSON.parse(runtime);
+      expect(installedRuntime.packageRoot).toBe(path.join(installed, "node_modules", "skills"));
+      const { stdout: backendVersion } = await run(process.execPath, [installedRuntime.executable, "--version"], { env });
+      expect(backendVersion.trim()).toBe(installedRuntime.version);
       const appBuild = pathToFileURL(path.join(installed, "dist", "state", "appBuild.js")).href;
       // Import the module from the freshly extracted archive.
       const readIdentity = "const { readBuildIdentity } = await import(process.argv[1]); console.log(JSON.stringify(await readBuildIdentity()));";

@@ -1,3 +1,5 @@
+import { nodeRuntimeError } from "./nodeRuntime.js";
+
 export interface CliOptions {
   help: boolean;
   skillsDir?: string;
@@ -47,10 +49,8 @@ export function runtimeError(platform: string, arch: string, nodeVersion: string
   if (arch !== "arm64" && arch !== "x64") {
     return `Unsupported architecture ${arch}; Skills Manager requires arm64 or x64.`;
   }
-  const version = /^(\d+)\.(\d+)\.(\d+)$/.exec(nodeVersion);
-  if (!version || Number(version[1]) !== 26 || Number(version[2]) < 13) {
-    return `Skills Manager requires Node.js >=26.13.0 <27 (found ${nodeVersion}).`;
-  }
+  const unsupportedNode = nodeRuntimeError(nodeVersion);
+  if (unsupportedNode !== undefined) return unsupportedNode;
   if (platform === "linux" && !glibcVersion) {
     return "Skills Manager requires glibc on Linux; musl and unidentified C libraries are not supported.";
   }
