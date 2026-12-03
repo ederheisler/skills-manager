@@ -5,6 +5,13 @@ Use the separate worktrees required by [Worktree workflow](../AGENTS.md#worktree
 Publication covers the authorized PR, merge, and GitHub release only.
 Other production operations require separate authorization.
 
+## Isolated verification
+
+Before candidate or postpublication checks, create a fresh temporary root.
+Resolve that root with `realpath` before deriving HOME, TMPDIR, XDG, npm cache, prefix, and configuration paths.
+Use those canonical paths in the environment.
+Do not retain `/tmp`/`/private/tmp` or `/var`/`/private/var` aliases.
+
 ## 1. Complete the implementation
 
 1. Finish the requested behavior and update its existing assertions.
@@ -63,7 +70,18 @@ Existing authorization for the accepted scope remains valid through its fixes an
 5. Make sure that required reviews and checks pass for the latest pushed commit before merging.
    If no hosted test workflow exists, retain the local verification gate from step 1.
    The current repository has only Release automation, not hosted build or test CI.
-6. With publication or merge authorization, merge the PR into `main` through the normal protected-branch flow.
+6. Before merging, test the exact pushed candidate through GitHub distribution.
+   Record its full commit SHA. Use that SHA, not a floating branch.
+   Prepare the environment under [Isolated verification](#isolated-verification) before packing or installing.
+   In that environment, run `npm pack github:ederheisler/skills-manager#<full-candidate-sha>`.
+   Inspect the actual tarball for the bundled skills backend, then install that tarball in the isolated workspace.
+   Make sure that the installed app resolves and runs its packaged backend.
+   Require zero vulnerabilities in the installed dependency audit, including the patched backend dependency.
+   Run applicable UI/runtime smoke against that installation before merging.
+   A local-directory pack does not prove GitHub distribution. Repeat this gate for each changed candidate SHA.
+   Candidate smoke does not establish full updater behavior against `main`.
+   Complete the expected-main-commit updater gate in section 6 after the merge.
+7. With publication or merge authorization, merge the PR into `main` through the normal protected-branch flow.
    Preserve hooks and branch protections. Resolve actual conflicts without discarding unrelated work.
    If conflict resolution changes behavior, re-run the affected local checks before the next push.
 
@@ -93,8 +111,8 @@ See [the endpoint](../src/actions/softwareUpdates.ts) and [the installer](../src
 
 1. Read `https://api.github.com/repos/ederheisler/skills-manager/commits/main` after publication.
    Make sure that its SHA includes the released changes and matches the intended current `main` commit.
-2. Install the published source in a fresh temporary workspace.
-   Isolate HOME, XDG directories, npm cache, npm configuration, and the installation prefix from the real user environment.
+2. Prepare a fresh workspace under [Isolated verification](#isolated-verification).
+   Install the published source into that isolated workspace.
 3. From the release worktree, run `scripts/release-smoke.mjs` against that package's absolute installed root with Node.
    Set `RELEASE_EXPECTED_COMMIT` to the full installed commit SHA.
    For publication, run the applicable smoke without `--ui-only` to exercise isolated persistent installation and update.
