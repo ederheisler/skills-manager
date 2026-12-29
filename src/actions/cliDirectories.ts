@@ -1,38 +1,30 @@
-import { execFile } from "node:child_process";
-import { lstat, readlink, realpath, stat } from "node:fs/promises";
-import { homedir } from "node:os";
+import { lstat, readFile, readlink, realpath, stat } from "node:fs/promises";
 import path from "node:path";
-import { promisify } from "node:util";
+import { documentedSkillsDirectories } from "../onboarding.js";
 import { isRecord } from "../state/validation.js";
 
-async function sdkJson(source: string, overrides?: NodeJS.ProcessEnv, maxBuffer = 128 * 1024): Promise<unknown> {
-  const env: NodeJS.ProcessEnv = { ...process.env, ...overrides, NODE_DISABLE_COMPILE_CACHE: "1", DISABLE_TELEMETRY: "1", DO_NOT_TRACK: "1" };
-  delete env.NODE_OPTIONS;
-  const { stdout } = await promisify(execFile)(process.execPath, ["--input-type=module", "--eval", source], {
-    encoding: "utf8", timeout: 5_000, maxBuffer, env,
-  });
-  return JSON.parse(stdout);
-}
-function sdkPaths(value: unknown): string[] {
-  if (!Array.isArray(value) || value.some((directory) => typeof directory !== "string" || !path.isAbsolute(directory))) {
-    throw new Error("The skills backend returned invalid global paths.");
-  }
-  return value as string[];
-}
-
-/** Read the installed SDK registry in the current HOME/XDG context, not its cached home. */
+/** Known agent skill directories in the current HOME context. */
 export async function globalSkillDirectories(): Promise<string[]> {
-  const source = `import {getSupportedAgents} from ${JSON.stringify(import.meta.resolve("skills"))};process.stdout.write(JSON.stringify(getSupportedAgents().map(agent=>agent.globalSkillsDir).filter(Boolean)));`;
-  const directories = sdkPaths(await sdkJson(source));
-  // Canonical storage is scanned separately, even when the universal agent
-  // advertises a different XDG/config directory. This does not scan skill bodies.
-  return [...new Set([path.join(homedir(), ".agents", "skills"), ...directories as string[]])];
+  return [...new Set(documentedSkillsDirectories().map((entry) => entry.path))];
 }
 
-/** A one-record disposable catalog delegates name matching and metadata parsing to the SDK. */
-export async function matchingGlobalSkillPaths(stateHome: string, cwd: string): Promise<string[]> {
-  const source = `import {listSkills} from ${JSON.stringify(import.meta.resolve("skills"))};const result=await listSkills({scope:"global",cwd:${JSON.stringify(cwd)}});process.stdout.write(JSON.stringify([...new Set(result.skills.filter(skill=>skill.status==="tracked"||skill.status==="modified").flatMap(skill=>[skill.path,...skill.targets.map(target=>target.path)]))]));`;
-  return sdkPaths(await sdkJson(source, { XDG_STATE_HOME: stateHome }, 2 * 1024 * 1024));
+/** Global directories that contain a directory for a name tracked in the lock under `stateHome`. */
+export async function matchingGlobalSkillPaths(stateHome: string, _cwd: string): Promise<string[]> {
+  let names: string[] = [];
+  try {
+    const lock: unknown = JSON.parse(await readFile(path.join(stateHome, "skills", ".skill-lock.json"), "utf8"));
+    if (isRecord(lock) && isRecord(lock.skills)) names = Object.keys(lock.skills);
+  } catch { /* no readable lock: nothing tracked */ }
+  const results: string[] = [];
+  for (const directory of await globalSkillDirectories()) {
+    for (const name of names) {
+      const skillPath = path.join(directory, name);
+      try {
+        if ((await stat(skillPath)).isDirectory()) results.push(skillPath);
+      } catch { /* not installed here */ }
+    }
+  }
+  return results;
 }
 
 async function optionalRealpath(file: string): Promise<string | null> {

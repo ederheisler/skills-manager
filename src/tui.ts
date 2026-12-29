@@ -1,8 +1,10 @@
 /// <reference lib="es2024.promise" />
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
-import { isDeepStrictEqual } from "node:util";
+import { isDeepStrictEqual, promisify } from "node:util";
+import { execFile } from "node:child_process";
+import { fileURLToPath } from "node:url";
 import {
   BoxRenderable,
   CodeRenderable,
@@ -256,7 +258,8 @@ function checkSummary(check: SoftwareUpdateCheck | undefined, component: UpdateC
     const latest = component === "app" ? check.available?.slice(0, 7) : check.available;
     return `${state}${latest ? ` · Latest: ${latest}` : ""}`;
   }
-  return `${check.status === "unknown" ? "Cannot compare" : "Check failed"}${check.message ? `: ${check.message}` : ""}`;
+  const summary = `${check.status === "unknown" ? "Cannot compare" : "Check failed"}${check.message ? `: ${check.message}` : ""}`;
+  return summary.includes("403") ? "Check failed: GitHub API rate limited" : summary;
 }
 
 interface FrontmatterItem {
@@ -1038,12 +1041,12 @@ export class SkillsManagerTui {
     const different: string[] = [];
     if (this.#softwareUpdates.results.app?.status === "different") different.push("skills-manager");
     if (this.#softwareUpdates.results.cli?.status === "different") different.push("Vercel skills CLI");
-    const notices = different.length ? [`Different ${different.join(" and ")} · x review`] : [];
+    const notices = different.length ? [`Different ${different.join(" and ")}`] : [];
     const failed: string[] = [];
     if (this.#softwareUpdates.results.app?.status === "unavailable" || this.#softwareCheckErrors.app) failed.push("App");
     if (this.#softwareUpdates.results.cli?.status === "unavailable" || this.#softwareCheckErrors.cli) failed.push("Vercel skills CLI");
-    if (failed.length) notices.push(`${failed.join(" and ")} update check failed · x review`);
-    if (this.#softwareUpdates.errors.length) notices.push("Update settings need attention · x review");
+    if (failed.length) notices.push(`${failed.join(" and ")} update check failed`);
+    if (this.#softwareUpdates.errors.length) notices.push("Update settings need attention");
     if (this.#availableUpdates.size) notices.push(`${this.#availableUpdates.size} ${this.#availableUpdates.size === 1 ? "update" : "updates"} available`);
     if (this.#skillUpdateUnavailable.size) notices.push(`${this.#skillUpdateUnavailable.size} skills could not be checked`);
     if (this.#skillUpdateChecking) notices.push("Checking skill updates…");
@@ -1154,6 +1157,10 @@ export class SkillsManagerTui {
     });
     if (this.#destroyed) return;
     if (!resolution.installation) {
+      if (target === "cli") {
+        await this.#updateCliDependency();
+        return;
+      }
       this.#softwareNotice(resolution.error || "The global installation could not be established. The update cannot start.");
       return;
     }
@@ -1574,6 +1581,23 @@ export class SkillsManagerTui {
     await this.#updateSkills(this.#updatableSkills);
   }
 
+  async #updateCliDependency(): Promise<void> {
+    await this.#runExclusive(async () => {
+      this.#status = "Updating skills CLI...";
+      this.#render();
+      try {
+        const appRoot = await realpath(fileURLToPath(new URL("../../", import.meta.url)));
+        const run = promisify(execFile);
+        await run("npm", ["install", "skills@latest"], { cwd: appRoot, timeout: 60_000 });
+        this.#message = "Skills CLI updated. Restart to use the new version.";
+      } catch (error) {
+        throw new Error(`CLI update failed: ${errorMessage(error)}`);
+      } finally {
+        this.#status = "";
+      }
+    });
+  }
+
   async #updateSkills(skills: readonly Skill[]): Promise<void> {
     if (skills.length === 0) return;
     const snapshots = skills.map((skill) => ({
@@ -1611,7 +1635,7 @@ export class SkillsManagerTui {
       const uncertain = results.filter((result) => result.status === "uncertain").length;
       this.#message = current === snapshots.length
         ? "All selected skills are up to date."
-        : `${updated} updated${current ? ` · ${current} up to date` : ""}${failed ? ` · ${failed} failed` : ""}${uncertain ? ` · ${uncertain} uncertain` : ""}. Select a skill for details.`;
+        : `${updated} updated${current ? ` · ${current} up to date` : ""}${failed ? ` · ${failed} failed` : ""}${uncertain ? ` · ${uncertain} uncertain` : ""}`;
     });
   }
 
@@ -2154,7 +2178,9 @@ export class SkillsManagerTui {
   }
 
   #browseToolbarText(): StyledText {
-    return t`${fg(colors.accent)(bold("o"))}pen · ${fg(colors.accent)(bold("space"))} enable/disable · ${fg(colors.accent)(bold("r"))}efresh${this.#selected && this.#canUpdate(this.#selected) ? " · u update" : ""}${this.#updatableSkills.length ? " · p update all" : ""} · ${fg(colors.accent)(bold("a"))}dd · ${fg(colors.accent)(bold("d"))}elete · ${fg(colors.accent)(bold("g"))}it · ${fg(colors.accent)(bold("q"))}uit`;
+    const canUpdate = Boolean(this.#selected && this.#canUpdate(this.#selected));
+    const hasUpdatable = this.#updatableSkills.length > 0;
+    return t`${fg(colors.accent)(bold("o"))}pen · ${fg(colors.accent)(bold("space"))} enable/disable · ${fg(colors.accent)(bold("r"))}efresh${canUpdate ? " · " : ""}${canUpdate ? fg(colors.accent)(bold("u")) : ""}${canUpdate ? "pdate" : ""}${hasUpdatable ? " · u" : ""}${hasUpdatable ? fg(colors.accent)(bold("p")) : ""}${hasUpdatable ? "date all" : ""} · ${fg(colors.accent)(bold("a"))}dd · ${fg(colors.accent)(bold("d"))}elete · ${fg(colors.accent)(bold("g"))}it · ${fg(colors.accent)(bold("q"))}uit`;
   }
 
   #directoryLabel(): string {
