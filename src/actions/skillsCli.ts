@@ -611,12 +611,6 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
       let current: string | undefined;
       for (const line of output.split("\n").map((value) => value.trim())) {
         if (line.startsWith("Checking skills from source: ")) checkedSources.add(line.slice("Checking skills from source: ".length));
-        if (line.startsWith("• ")) {
-          const label = line.slice(2).split(" (", 1)[0];
-          for (const { skill } of selected) {
-            if (label === skill.name || label.split(", ").includes(skill.name)) errors.set(skill.name, line);
-          }
-        }
         const starting = selected.find(({ skill }) => line === `Updating ${skill.name}…`);
         if (starting) current = starting.skill.name;
         const cannotUpdate = selected.find(({ skill }) => line.startsWith(`✗ Cannot update ${skill.name}:`));
@@ -637,7 +631,8 @@ export async function prepareCliUpdates(approved: ApprovedSkillsRoot, skills: re
         for (const { skill } of selected) errors.set(skill.name, "The CLI skipped an unsafe source link.");
       }
       const batchFinished = output.includes("All global skills are up to date")
-        || /^✓ Updated [1-9]\d* skill\(s\)\s*$/m.test(output);
+        || /^✓ Updated [1-9]\d* skill\(s\)\s*$/m.test(output)
+        || /\d+ skill\(s\) cannot be checked automatically/m.test(output);
       for (const { skill } of selected) {
         const reason = errors.get(skill.name);
         const entry = skill.lockEntry;

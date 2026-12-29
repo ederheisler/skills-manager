@@ -74,6 +74,17 @@ and the Vercel `skills` dependency behind an operating-system boundary.
 - Follow the [release procedure](docs/releasing.md) for preparation, PR checks,
   merge authorization, release verification, and clean `main` synchronization.
 
+## Dependency management
+- The `skills` npm dependency is the Vercel skills CLI backend. It is a
+  subprocess tool, not an imported module. Its programmatic API was removed;
+  do not use `import.meta.resolve("skills")` or import its internals.
+- When the app reports "Different Vercel skills CLI," the fix is updating the
+  dependency (`npm install skills@latest`) and committing the lock, not
+  building runtime update mechanisms. The app cannot update its own
+  `node_modules` at runtime.
+- Do not build in-app flows to update npm dependencies. Update them, commit
+  the lock change, and release.
+
 ## TUI interaction and rendering
 - This is a terminal UI project, not a frontend project. Never load or use the
   `impeccable` skill here. For every TUI change, load the local `opentui` skill

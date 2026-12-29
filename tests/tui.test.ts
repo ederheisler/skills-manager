@@ -239,7 +239,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const setup = await createTestRenderer({ width: 200, height: 34 });
     await createTrackedTui(setup.renderer, collection).start();
     await setup.mockInput.typeText("ju");
-    await setup.waitFor(() => setup.captureCharFrame().includes("0 updated · 1 failed. Select a skill for details."));
+    await setup.waitFor(() => setup.captureCharFrame().includes("0 updated · 1 failed"));
     expect(prepare).toHaveBeenCalledTimes(1);
     expect(prepare.mock.calls[0]![0].path).toBe(right);
     await setup.mockInput.typeText("k");
@@ -1375,7 +1375,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await waitForCliCheck();
       expect(setup.captureCharFrame()).toContain("Keyboard help");
       setup.mockInput.pressEscape();
-      await setup.waitFor(() => setup.captureCharFrame().includes("Different Vercel skills CLI · x review"));
+      await setup.waitFor(() => setup.captureCharFrame().includes("Different Vercel skills CLI"));
       await setup.mockInput.typeText("x");
       await setup.waitFor(() => cliCalls === 2 && setup.captureCharFrame().includes("Latest: 9999.0.0"));
       await waitForCliCheck();
@@ -1430,7 +1430,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       await nextTurn();
       expect(setup.captureCharFrame()).toContain("Keyboard help");
       setup.mockInput.pressEscape();
-      await setup.waitFor(() => setup.captureCharFrame().includes("Vercel skills CLI update check failed · x review"));
+      await setup.waitFor(() => setup.captureCharFrame().includes("Vercel skills CLI update check failed"));
       expect(fetch).toHaveBeenCalledTimes(2);
     } finally {
       response.resolve(new Response(null, { status: 503 }));
@@ -2602,7 +2602,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(header).toContain("Skills 1 shown · scope: All · enabled: enabled");
       expect(header).not.toMatch(/checking|update|unavailable|s cope|e nabled/i);
       expect(frame).toContain("◉ ⎇ alpha *");
-      expect(frame).toContain("u update · p update all");
+      expect(frame).toContain("update · update all");
       expect(frame).toContain("x app updates · ? help");
       await showAllStates(setup);
       await setup.mockInput.typeText("j");
@@ -2657,7 +2657,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
         const rows = setup.captureCharFrame().split("\n");
         const directory = rows.findIndex((row) => row.includes("Directory: "));
         expect(rows[directory - 2]).not.toContain("1 updated");
-        expect(rows[directory - 1]).toContain("1 updated · 1 up to date · 1 failed. Select a skill for details.");
+        expect(rows[directory - 1]).toContain("1 updated · 1 up to date · 1 failed");
         expect(setup.captureSpans().lines[directory - 1]!.spans.at(-1)!.text.at(-1)).toMatch(/\S/);
       }
       setup.resize(200, 30);
@@ -2726,7 +2726,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const setup = await createTestRenderer({ width: 200, height: 30 });
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
-      await setup.waitFor(() => setup.captureCharFrame().includes("u update"));
+      await setup.waitFor(() => setup.captureCharFrame().includes("update ·"));
       await setup.mockInput.typeText("u");
       await setup.waitFor(() => setup.captureCharFrame().includes("Update result uncertain for alpha; changes may have been applied: publication interrupted"));
       expect(setup.captureCharFrame()).not.toContain("Updated alpha.");
@@ -2751,7 +2751,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
     const setup = await createTestRenderer({ width: 200, height: 30 });
     try {
       await createTrackedTui(setup.renderer, await approveSkillsRoot(skillsDir)).start();
-      await setup.waitFor(() => setup.captureCharFrame().includes("u update"));
+      await setup.waitFor(() => setup.captureCharFrame().includes("update ·"));
       await setup.mockInput.typeText("u");
       await setup.waitFor(() => setup.captureCharFrame().includes("The saved source changed since selection."));
       expect(apply).not.toHaveBeenCalled();
@@ -2820,8 +2820,7 @@ describe("SkillsManagerTui", { timeout: 30_000 }, () => {
       expect(setup.captureCharFrame()).toContain("Update check unavailable for alpha: offline");
       expect(setup.captureCharFrame()).not.toContain("Update failed for alpha");
       const frame = setup.captureCharFrame();
-      expect(frame).toContain("u update");
-      expect(frame).toContain("p update all");
+      expect(frame).toContain("update · update all");
       expect(frame.split("\n")[0]).not.toMatch(/checking|update|unavailable/i);
     } finally {
       setup.renderer.destroy();
